@@ -68,11 +68,6 @@ class LaneStripSettingsTest {
     @Config(qualifiers = "en-w600dp-h800dp-xhdpi")
     fun fullLargeFontSettingScreenshot() = captureRow("settings-full", 600)
 
-    @Test
-    @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    @Config(qualifiers = "ar-ldrtl-w600dp-h800dp-xhdpi")
-    fun arabicLargeFontSettingScreenshot() = captureRow("settings-full-ar", 600)
-
     private fun captureRow(name: String, widthDp: Int) {
         AirPlayPersistence.saveAdbClusterEnabled(context, true)
         AirPlayPersistence.saveClusterContent(context, CarPlayClusterDisplay.Content.MAP_WITH_CUSTOM_CARD)

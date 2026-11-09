@@ -20,9 +20,10 @@ class HomeBackNavigationTest {
         verifyBackNavigation()
     }
 
-    @Test @Config(qualifiers = "zh-rTW")
-    fun traditionalChineseHomeKeepsEditingAndBackNavigationWorking() {
-        assertEquals("編輯", RuntimeEnvironment.getApplication().getString(R.string.home_edit))
+    @Test @Config(qualifiers = "zh-rCN")
+    fun simplifiedChineseSystemLocaleKeepsEditingAndBackNavigationWorking() {
+        // This optional sample has no Simplified Chinese resources and falls back to English.
+        assertEquals("Edit", RuntimeEnvironment.getApplication().getString(R.string.home_edit))
         verifyBackNavigation()
     }
 

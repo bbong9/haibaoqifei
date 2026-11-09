@@ -531,10 +531,6 @@ class SealSettingsUiTest {
     @Config(sdk = [29], qualifiers = "zh-rCN-w1280dp-h800dp")
     fun clusterExpandedLargeFontScreenshot() = captureClusterSettings("expanded-zh")
 
-    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    @Config(sdk = [29], qualifiers = "ar-w480dp-h800dp")
-    fun clusterArabicLargeFontScreenshot() = captureClusterSettings("compact-ar")
-
     @Test fun descriptionsAndNextConnectionMarkerDoNotChangeSavedValues() {
         AirPlayPersistence.saveSmoothVideo(context, true)
         val screen = openSettings()
@@ -619,19 +615,11 @@ class SealSettingsUiTest {
 
     @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @Config(sdk = [29], qualifiers = "zh-rCN-w480dp-h800dp")
-    fun card21ChineseCompactScreenshots() = captureCard21("zh", "compact", false)
+    fun card21ChineseCompactScreenshots() = captureCard21("zh", "compact")
 
     @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @Config(sdk = [29], qualifiers = "zh-rCN-w1280dp-h800dp")
-    fun card21ChineseExpandedScreenshots() = captureCard21("zh", "expanded", false)
-
-    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    @Config(sdk = [29], qualifiers = "ar-w480dp-h800dp")
-    fun card21ArabicCompactScreenshots() = captureCard21("ar", "compact", true)
-
-    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    @Config(sdk = [29], qualifiers = "ar-w1280dp-h800dp")
-    fun card21ArabicExpandedScreenshots() = captureCard21("ar", "expanded", true)
+    fun card21ChineseExpandedScreenshots() = captureCard21("zh", "expanded")
 
     private fun captureCarAudioSetting(name: String) {
         RuntimeEnvironment.setFontScale(1.3f)
@@ -683,7 +671,7 @@ class SealSettingsUiTest {
         } finally { bitmap.recycle() }
     }
 
-    private fun captureCard21(language: String, layout: String, rtlOnly: Boolean) {
+    private fun captureCard21(language: String, layout: String) {
         RuntimeEnvironment.setFontScale(1.3f)
         val originalFlags = context.applicationInfo.flags
         context.applicationInfo.flags = originalFlags or ApplicationInfo.FLAG_SUPPORTS_RTL
@@ -700,8 +688,7 @@ class SealSettingsUiTest {
             AirPlayPersistence.saveAppAppearance(context, appearance)
             val screen = openSettings()
             assertEquals(appearance == AppAppearance.DARK, screen.currentAppNight)
-            val pages = if (rtlOnly) listOf("overview", "cluster") else
-                listOf("overview", "display", "connection", "navigation", "cluster", "system")
+            val pages = listOf("overview", "display", "connection", "navigation", "cluster", "system")
             for (page in pages) {
                 val category = when (page) {
                     "display" -> SettingsCategory.DISPLAY
@@ -716,7 +703,6 @@ class SealSettingsUiTest {
                 val root = screen.findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
                 val scroll = categoryContent(screen)
                 assertTrue(root.width > 0 && root.height > 0)
-                if (language == "ar") assertEquals(View.LAYOUT_DIRECTION_RTL, root.layoutDirection)
                 val maximum = (scroll.getChildAt(0).height - scroll.height).coerceAtLeast(0)
                 val step = (scroll.height * 4 / 5).coerceAtLeast(1)
                 var position = 0

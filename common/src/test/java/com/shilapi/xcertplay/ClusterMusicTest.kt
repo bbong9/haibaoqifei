@@ -183,7 +183,7 @@ class ClusterMusicTest {
     }
 
     @Test fun rendersRealSettingsCompactFullAndRtlWithLargeFontsAndClusterCard() {
-        for ((locale, width) in listOf("es" to 600, "es" to 1280, "ar" to 600)) {
+        for ((locale, width, rtl) in listOf(Triple("zh-rCN", 600, false), Triple("en", 1280, false), Triple("en", 600, true))) {
             RuntimeEnvironment.setQualifiers("$locale-w${width}dp-h960dp")
             val old = Configuration(context.resources.configuration)
             context.resources.updateConfiguration(Configuration(old).apply { fontScale = 1.5f }, context.resources.displayMetrics)
@@ -195,7 +195,7 @@ class ClusterMusicTest {
             val card = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
                 setBackgroundColor(Color.rgb(20, 27, 38))
-                layoutDirection = if (locale == "ar") View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+                layoutDirection = if (rtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
             }
             ReflectionHelpers.callInstanceMethod<Unit>(activity, "clusterMusicControls",
                 ReflectionHelpers.ClassParameter(LinearLayout::class.java, card))
@@ -204,11 +204,11 @@ class ClusterMusicTest {
                 View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
             card.layout(0, 0, card.measuredWidth, card.measuredHeight)
             for (i in 0 until card.childCount) assertTrue(card.getChildAt(i).height > 0)
-            write(card, "$locale-$width-settings")
+            write(card, "$locale-$width-${if (rtl) "rtl" else "ltr"}-settings")
             controller.pause().stop().destroy()
             context.resources.updateConfiguration(old, context.resources.displayMetrics)
         }
-        RuntimeEnvironment.setQualifiers("es")
+        RuntimeEnvironment.setQualifiers("zh-rCN")
         ClusterMusicSettings.savePermanent(context, true)
         val controller = Robolectric.buildActivity(Activity::class.java).setup().visible()
         val card = ClusterMusicView(controller.get())

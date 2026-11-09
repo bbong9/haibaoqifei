@@ -19,20 +19,19 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
-/** Compact/full and RTL screenshots of the optional media-key setting at 1.5x text size. */
+/** Compact/full screenshots of the optional media-key setting at 1.5x text size. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [29])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class WheelMediaSettingsScreenshotsTest {
-    @Test fun mediaKeyControlsRenderAtLargeFontsInThreeLayouts() {
+    @Test fun mediaKeyControlsRenderAtLargeFontsInBothLanguages() {
         val activity = Robolectric.buildActivity(DiPlayActivity::class.java).get()
         activity.setTheme(android.R.style.Theme_Material_NoActionBar)
         WheelZoomSettings.setMediaPlayPause(activity, true)
         try {
             for ((filename, widthDp, language) in listOf(
-                Triple("compact-ja", 320, "ja-JP"),
+                Triple("compact-zh", 320, "zh-CN"),
                 Triple("full-en", 960, "en-US"),
-                Triple("compact-ar-rtl", 320, "ar-SA"),
             )) {
                 val locale = Locale.forLanguageTag(language)
                 val config = Configuration(activity.resources.configuration).apply {

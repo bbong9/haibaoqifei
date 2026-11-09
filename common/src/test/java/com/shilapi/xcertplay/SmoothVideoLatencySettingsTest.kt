@@ -99,10 +99,6 @@ class SmoothVideoLatencySettingsTest {
     fun fullLargeFontScreenshot() = screenshot("full-en")
 
     @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    @Config(qualifiers = "ar-ldrtl-w320dp-h800dp-xhdpi")
-    fun arabicLargeFontScreenshot() = screenshot("compact-ar")
-
-    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @Config(sdk = [25], qualifiers = "en-w320dp-h800dp-xhdpi")
     fun preAndroidOCompactLargeFontFits() = screenshot("compact-en-api25", save = false)
 

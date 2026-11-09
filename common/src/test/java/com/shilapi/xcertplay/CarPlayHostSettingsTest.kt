@@ -278,11 +278,6 @@ class CarPlayHostSettingsTest {
     fun lightLargeFontSwipeMenuScreenshot() = checkSwipeMenuScreenshot("upstream-swipe-light-large-font.png", 600, 720)
 
     @Test
-    @Config(qualifiers = "ar-rSA-w600dp-h720dp-mdpi")
-    @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    fun arabicLargeFontSwipeMenuScreenshot() = checkSwipeMenuScreenshot("upstream-swipe-arabic-large-font.png", 600, 720)
-
-    @Test
     @Config(qualifiers = "en-w600dp-h720dp-mdpi")
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun compactGroupedMenuScreenshot() = checkSwipeMenuScreenshot("grouped-swipe-compact-large-font.png", 600, 720)
@@ -291,11 +286,6 @@ class CarPlayHostSettingsTest {
     @Config(qualifiers = "en-w1920dp-h1080dp-mdpi")
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun fullGroupedMenuScreenshot() = checkSwipeMenuScreenshot("grouped-swipe-full-large-font.png", 1920, 1080)
-
-    @Test
-    @Config(qualifiers = "ar-rSA-w600dp-h720dp-mdpi")
-    @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    fun arabicGroupedMenuScreenshot() = checkSwipeMenuScreenshot("grouped-swipe-arabic-large-font.png", 600, 720)
 
     @Test fun closeButtonDiscardsEditsWithoutRestartingCarPlay() {
         val controller = attachController()
@@ -726,7 +716,7 @@ class CarPlayHostSettingsTest {
         assertTrue(summary, summary.contains("1080 x 2248 -> 1080 x 2248"))
     }
 
-    @Test @Config(qualifiers = "zh-rTW")
+    @Test @Config(qualifiers = "zh-rCN")
     fun theDisplaySummaryIsInTheMenuLanguage() {
         AirPlayPersistence.saveHevcEnabled(activity, true)
         AirPlayPersistence.saveHevcSoftwareDecoderEnabled(activity, true)
@@ -734,8 +724,8 @@ class CarPlayHostSettingsTest {
         invoke("openSettingsMenu")
         invoke("updateResolutionMenu")
         val summary = (field("resolutionPreviewView") as TextView).text.toString()
-        assertTrue(summary, summary.contains("HEVC（H.265，軟體）"))
-        assertTrue(summary, summary.contains("頂部已隱藏，底部已隱藏"))
+        assertTrue(summary, summary.contains("HEVC（H.265，软件）"))
+        assertTrue(summary, summary.contains("顶部已隐藏，底部已隐藏"))
         assertFalse(summary, summary.contains("software"))
     }
 
@@ -1090,7 +1080,7 @@ class CarPlayHostSettingsTest {
     private fun checkSwipeMenuScreenshot(name: String, width: Int, height: Int) {
         val config = Configuration(activity.resources.configuration).apply {
             fontScale = 1.5f
-            val locale = Locale.forLanguageTag(if (name.contains("arabic")) "ar-SA" else "en-US")
+            val locale = Locale.forLanguageTag("en-US")
             setLocale(locale)
             setLayoutDirection(locale)
         }

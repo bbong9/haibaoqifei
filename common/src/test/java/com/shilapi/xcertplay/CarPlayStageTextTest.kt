@@ -50,7 +50,7 @@ class CarPlayStageTextTest {
         stagesFollowTheConnection()
     }
 
-    @Test @Config(qualifiers = "zh-rTW") fun aWiredWaitWithoutAnIphoneSwapsTheCableTipForAdviceAboutTheCarPort() {
+    @Test @Config(qualifiers = "zh-rCN") fun aWiredWaitWithoutAnIphoneSwapsTheCableTipForAdviceAboutTheCarPort() {
         ReflectionHelpers.callInstanceMethod<Any>(activity, "buildContentView")
         val stage = ReflectionHelpers.getField<TextView>(activity, "stageStatusView")
         val instructions = ReflectionHelpers.getField<TextView>(activity, "connectionInstructionsView")

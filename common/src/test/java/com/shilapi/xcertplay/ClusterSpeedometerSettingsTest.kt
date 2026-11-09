@@ -206,7 +206,7 @@ class ClusterSpeedometerSettingsTest {
     }
 
     @Test fun controlsRenderAtCompactAndFullWidthsWithLargeFontsAndRtl() {
-        for ((locale, width) in listOf("es" to 600, "es" to 1280, "ar" to 600)) {
+        for ((locale, width, rtl) in listOf(Triple("zh-rCN", 600, false), Triple("en", 1280, false), Triple("en", 600, true))) {
             RuntimeEnvironment.setQualifiers("$locale-w${width}dp-h960dp")
             val old = Configuration(context.resources.configuration)
             context.resources.updateConfiguration(Configuration(old).apply { fontScale = 1.5f }, context.resources.displayMetrics)
@@ -218,7 +218,7 @@ class ClusterSpeedometerSettingsTest {
             val card = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
                 setBackgroundColor(Color.rgb(20, 27, 38))
-                layoutDirection = if (locale == "ar") View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+                layoutDirection = if (rtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
             }
             ReflectionHelpers.callInstanceMethod<Unit>(activity, "clusterSpeedometerControls",
                 ReflectionHelpers.ClassParameter(LinearLayout::class.java, card))
@@ -231,7 +231,7 @@ class ClusterSpeedometerSettingsTest {
             val bitmap = Bitmap.createBitmap(card.width, card.height, Bitmap.Config.ARGB_8888)
             card.draw(Canvas(bitmap))
             val directory = File("build/reports/cluster-speedometer-ui").apply { mkdirs() }
-            File(directory, "$locale-$width.png").outputStream().use {
+            File(directory, "$locale-$width-${if (rtl) "rtl" else "ltr"}.png").outputStream().use {
                 assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
             }
             bitmap.recycle()

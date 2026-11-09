@@ -24,13 +24,12 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [29])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class CarPlayBlackCornerSettingsScreenshotsTest {
-    @Test fun safeAreaSectionRemainsUsableAtLargeFontInCompactFullAndRtl() {
+    @Test fun safeAreaSectionRemainsUsableAtLargeFontInCompactAndFull() {
         val activity = Robolectric.buildActivity(CarPlayHostActivity::class.java).get()
         try {
             for ((name, widthDp, tag) in listOf(
-                Triple("compact-ja", 320, "ja-JP"),
+                Triple("compact-zh", 320, "zh-CN"),
                 Triple("full-en", 1000, "en-US"),
-                Triple("compact-ar", 320, "ar-SA"),
             )) {
                 val locale = Locale.forLanguageTag(tag)
                 val config = Configuration(activity.resources.configuration).apply {

@@ -42,7 +42,7 @@ Exception: a gated control that only its own audience sees, and that completes a
 Example: auto car hotspot needs ADB but appears only for car-hotspot users, so it is in Connection.
 
 Mark an experimental setting or card with the title suffix ` (experimental)`, never `· experimental`, a dash, or an `Experimental …` prefix.
-Each locale MUST use its existing form: `(تجريبي)`, `(experimental)`, `(sperimentale)`, `(экспериментально)`, `(експериментально)`, `(deneysel)`, `（实验性）`, `（實驗性）`, `（実験的機能）`, `(실험 기능)`.
+The Seal edition uses `(experimental)` in English and `（实验性）` in Simplified Chinese.
 
 ### Add the code
 
@@ -57,7 +57,8 @@ Each locale MUST use its existing form: `(تجريبي)`, `(experimental)`, `(sp
    A setting that only takes effect at the next connection MUST call `markReconnectNeeded()` after it saves.
    This shows the "Reconnect now" bar. It MUST NOT drop a running session without the driver's consent.
    Reconnect at once (`reconnectIfRunning()`) only after a dialog button that says "Apply and reconnect", or when the description says that the change reconnects CarPlay.
-6. Add each new string to `common/src/main/res/values/` and to every `values-xx` locale folder.
+6. The Seal edition keeps only English `values/` and Simplified Chinese `values-zh-rCN/`.
+   Add each new string to both folders.
    New Settings copy SHOULD use the `settings_` prefix. `SettingsTranslationsTest` fails when a `settings_*` string has no translation.
 7. A control that opens a choice uses `button()` with the text `"Title · Value"`.
    That form renders as a setting row with the value and a chevron, and Search indexes the title.
@@ -80,5 +81,13 @@ Spacing, size and shape in the Settings screen MUST come from one place.
    Corner radius MUST follow the control height. A new button MUST NOT set its own radius.
 4. Every `SettingsCategory` except Overview MUST have a link on Overview.
    `AdaptiveSettingsUiTest.overviewLinksToEveryOtherCategory` checks this.
-5. A layout change MUST include compact and full screenshots with a large font scale.
-   Add an Arabic (right-to-left) screenshot when the change touches row alignment.
+5. A layout change MUST include compact and full screenshots with a large font scale,
+   using English and Simplified Chinese. Keep platform RTL support intact.
+
+## Language files when syncing upstream
+
+Ignore upstream additions or edits to the removed `values-ar`, `values-es`, `values-it`,
+`values-ja`, `values-ko`, `values-ru`, `values-tr`, `values-uk` and `values-zh-rTW`
+resources in every module. Keep these files deleted when resolving conflicts.
+For new upstream strings, verify only the English `values/` and Simplified Chinese
+`values-zh-rCN/` resources are present. Do not remove platform RTL support.

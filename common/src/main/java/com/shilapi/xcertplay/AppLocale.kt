@@ -16,18 +16,7 @@ object AppLocale {
     const val SYSTEM = "system"
     const val ENGLISH = "en"
     const val SIMPLIFIED_CHINESE = "zh"
-    const val TRADITIONAL_CHINESE = "zh-TW"
-    const val ARABIC = "ar"
-    const val RUSSIAN = "ru"
-    const val SPANISH = "es"
-    const val UKRAINIAN = "uk"
-    const val JAPANESE = "ja"
-    const val KOREAN = "ko"
-
-    const val ITALIAN = "it"
-    const val TURKISH = "tr"
-
-    val ALL = listOf(SYSTEM, ENGLISH, SIMPLIFIED_CHINESE, TRADITIONAL_CHINESE, ARABIC, RUSSIAN, SPANISH, UKRAINIAN, JAPANESE, KOREAN, ITALIAN, TURKISH)
+    val ALL = listOf(SYSTEM, ENGLISH, SIMPLIFIED_CHINESE)
 
     private const val PREFS = "diplay"
     private const val KEY_LANGUAGE = "app_language"
@@ -38,18 +27,7 @@ object AppLocale {
         if (Build.VERSION.SDK_INT >= 33) {
             val locales = context.getSystemService(LocaleManager::class.java).applicationLocales
             if (locales.isEmpty) return SYSTEM
-            val selected = locales[0]
-            if (selected.language != "zh") return selected.language
-            // An explicit BCP 47 script is more specific than the region's usual script.
-            return when (selected.script) {
-                "Hant" -> TRADITIONAL_CHINESE
-                "Hans" -> SIMPLIFIED_CHINESE
-                else -> if (selected.country in setOf("TW", "HK", "MO")) {
-                    TRADITIONAL_CHINESE
-                } else {
-                    SIMPLIFIED_CHINESE
-                }
-            }
+            return supportedPreference(locales[0])
         }
         return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(KEY_LANGUAGE, SYSTEM)?.takeIf { it in ALL } ?: SYSTEM
@@ -72,14 +50,19 @@ object AppLocale {
     fun wrap(context: Context): Context {
         if (Build.VERSION.SDK_INT >= 33) {
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val manager = context.getSystemService(LocaleManager::class.java)
             if (!prefs.getBoolean(KEY_MIGRATED, false)) {
-                val manager = context.getSystemService(LocaleManager::class.java)
                 val previous = locale(prefs.getString(KEY_LANGUAGE, SYSTEM) ?: SYSTEM)
                 // Never overwrite a language already chosen through Android Settings.
                 if (manager.applicationLocales.isEmpty && previous != null) {
                     manager.applicationLocales = LocaleList(previous)
                 }
                 prefs.edit().putBoolean(KEY_MIGRATED, true).remove(KEY_LANGUAGE).apply()
+            }
+            // An override saved by an older version must not keep the app in a removed language.
+            val selected = manager.applicationLocales
+            if (!selected.isEmpty && supportedPreference(selected[0]) == SYSTEM) {
+                manager.applicationLocales = LocaleList.getEmptyLocaleList()
             }
             return context
         }
@@ -135,30 +118,22 @@ object AppLocale {
         SYSTEM -> context.getString(R.string.language_system_default)
         ENGLISH -> "English"
         SIMPLIFIED_CHINESE -> "简体中文"
-        TRADITIONAL_CHINESE -> "繁體中文"
-        ARABIC -> "العربية"
-        RUSSIAN -> "Русский"
-        SPANISH -> "Español"
-        UKRAINIAN -> "Українська"
-        JAPANESE -> "日本語"
-        KOREAN -> "한국어"
-        ITALIAN -> "Italiano"
-        TURKISH -> "Türkçe"
         else -> language
+    }
+
+    private fun supportedPreference(selected: Locale): String = when (selected.language) {
+        "en" -> ENGLISH
+        "zh" -> when {
+            selected.script == "Hans" -> SIMPLIFIED_CHINESE
+            selected.script == "Hant" || selected.country in setOf("TW", "HK", "MO") -> SYSTEM
+            else -> SIMPLIFIED_CHINESE
+        }
+        else -> SYSTEM
     }
 
     private fun locale(language: String): Locale? = when (language) {
         ENGLISH -> Locale.ENGLISH
         SIMPLIFIED_CHINESE -> Locale.SIMPLIFIED_CHINESE
-        TRADITIONAL_CHINESE -> Locale.TRADITIONAL_CHINESE
-        ARABIC -> Locale("ar")
-        RUSSIAN -> Locale("ru")
-        SPANISH -> Locale("es")
-        UKRAINIAN -> Locale("uk")
-        JAPANESE -> Locale.JAPANESE
-        KOREAN -> Locale.KOREAN
-        ITALIAN -> Locale.ITALIAN
-        TURKISH -> Locale("tr")
         else -> null
     }
 }

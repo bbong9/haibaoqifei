@@ -25,7 +25,7 @@ import org.robolectric.util.ReflectionHelpers
 @Config(sdk = [29])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class StartupSummaryScreenshotsTest {
-    @Test fun diagnosticSummaryFitsCompactFullAndRtlAtLargeFonts() {
+    @Test fun diagnosticSummaryFitsCompactAndFullAtLargeFonts() {
         val activity = Robolectric.buildActivity(DiPlayActivity::class.java).get()
         activity.setTheme(android.R.style.Theme_Material_NoActionBar)
         val summary = StartupTimeline.summarize(listOf(
@@ -50,7 +50,6 @@ class StartupSummaryScreenshotsTest {
             for ((filename, widthDp, language) in listOf(
                 Triple("compact-zh", 320, "zh-CN"),
                 Triple("full-en", 960, "en-US"),
-                Triple("compact-ar-rtl", 320, "ar-SA"),
             )) {
                 val locale = Locale.forLanguageTag(language)
                 val config = Configuration(activity.resources.configuration).apply {

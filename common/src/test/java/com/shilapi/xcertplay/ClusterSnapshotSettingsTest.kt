@@ -59,10 +59,6 @@ class ClusterSnapshotSettingsTest {
     @Config(qualifiers = "en-w600dp-h800dp-xhdpi")
     fun fullLargeFontSnapshotSetting() = screenshot("full-en", 600)
 
-    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    @Config(qualifiers = "ar-ldrtl-w320dp-h800dp-xhdpi")
-    fun arabicLargeFontSnapshotSetting() = screenshot("compact-ar", 320)
-
     private fun screenshot(filename: String, widthDp: Int) {
         AirPlayPersistence.saveAdbClusterEnabled(context, true)
         val activity = Robolectric.buildActivity(DiPlayActivity::class.java).get()

@@ -92,11 +92,6 @@ class BydCallPopupSettingsTest {
     @Config(qualifiers = "en-w320dp-h800dp-xhdpi")
     fun compactLargeFontPopupRowRendersWithoutClipping() = renderPopupRow("compact", 320)
 
-    @Test
-    @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    @Config(qualifiers = "ar-ldrtl-w600dp-h800dp-xhdpi")
-    fun fullWidthArabicLargeFontPopupRowRendersWithoutClipping() = renderPopupRow("full-ar", 600)
-
     private fun renderPopupRow(name: String, widthDp: Int) {
         val activity = Robolectric.buildActivity(DiPlayActivity::class.java).get()
         activity.applicationInfo.flags = activity.applicationInfo.flags or android.content.pm.ApplicationInfo.FLAG_SUPPORTS_RTL

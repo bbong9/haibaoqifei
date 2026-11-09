@@ -90,12 +90,12 @@ class SettingsVisualDesignTest {
     fun physicalWindow320DpiMatrix() = physicalWindowMatrix(320, "xhdpi")
 
     @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    fun physicalWindowArabicAndAdditionalSizes() {
+    fun physicalWindowEnglishAndAdditionalSizes() {
         for (size in listOf(InterfaceSize.AUTO, 200)) {
             exercisePhysicalWindow(213, "tvdpi", 1.3f, size, AppAppearance.DARK, AppLocale.SIMPLIFIED_CHINESE)
         }
         exercisePhysicalWindow(320, "xhdpi", 1.3f, 200, AppAppearance.DARK, AppLocale.SIMPLIFIED_CHINESE)
-        exercisePhysicalWindow(213, "tvdpi", 1.3f, 100, AppAppearance.DARK, AppLocale.ARABIC)
+        exercisePhysicalWindow(213, "tvdpi", 1.3f, 100, AppAppearance.DARK, AppLocale.ENGLISH)
     }
 
     private fun physicalWindowMatrix(dpi: Int, qualifier: String) {
@@ -161,8 +161,6 @@ class SettingsVisualDesignTest {
                 root.layout(0, 0, 1920, 1080)
                 assertEquals("$spec $page width", 1920, root.width)
                 assertEquals("$spec $page height", 1080, root.height)
-                if (locale == AppLocale.ARABIC) assertEquals("$spec $page layout direction",
-                    View.LAYOUT_DIRECTION_RTL, root.layoutDirection)
                 assertCardBounds(root, "$spec page=$page", screen.resources.displayMetrics.density)
                 if (dpi == 320 && size == 200 && page == "display") {
                     val choice = descendants(root).filterIsInstance<TextView>().first {
