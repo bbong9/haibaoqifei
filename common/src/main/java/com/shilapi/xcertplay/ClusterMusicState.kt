@@ -55,8 +55,11 @@ internal object ClusterMusicState {
             val retained = if (lyrics.active) artwork ?: state.artwork?.takeUnless { it.isRecycled } else null
             val newTrack = lyrics.trackRevision != state.lyrics.trackRevision
             // A title can contain lyrics, so a title-only change does not restart playback progress.
-            val playbackTrackChanged = state.info.album != info.album || state.info.artist != info.artist ||
-                state.info.durationMillis != info.durationMillis || state.info.artworkTransferId != info.artworkTransferId
+            val sameDelimiterTrack = lyrics.delimiterMode && state.lyrics.active && !newTrack
+            val playbackTrackChanged = state.info.album != info.album ||
+                (state.info.artist != info.artist && !sameDelimiterTrack) ||
+                state.info.durationMillis != info.durationMillis || state.info.artworkTransferId != info.artworkTransferId ||
+                ((lyrics.delimiterMode || state.lyrics.delimiterMode) && state.info.sourceApp != info.sourceApp)
             val (elapsedPosition, elapsedAt) = state.withPlayback(info, playbackTrackChanged, now)
             if (!newTrack && lyrics.active && lyrics.current != null && lyrics.current != state.lyrics.current) {
                 ClusterCardDiagnostics.lineChange()

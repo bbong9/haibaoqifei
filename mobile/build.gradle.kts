@@ -17,8 +17,8 @@ android {
         applicationId = "com.shihab.diplay.seal"
         minSdk = 25
         targetSdk = 37
-        versionCode = 67
-        versionName = "0.2.22-seal.33"
+        versionCode = 68
+        versionName = "0.2.22-seal.34"
         // Dependencies include their own translations; keep the APK to the Seal's supported locales.
         resourceConfigurations += listOf("en", "zh-rCN")
 

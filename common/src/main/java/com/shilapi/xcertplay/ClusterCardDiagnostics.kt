@@ -28,6 +28,7 @@ internal object ClusterCardDiagnostics {
         val fit: Fit = Fit.NORMAL,
         val trackRevision: Long = 0,
         val progress: Progress = Progress.HIDDEN,
+        val lyricSource: ClusterLyricState.Source = ClusterLyricState.Source.NONE,
     )
     private data class Turn(val variant: TurnVariant, val night: Boolean)
     private val views = LinkedHashMap<Any, Music>()
@@ -58,10 +59,12 @@ internal object ClusterCardDiagnostics {
 
     fun music(owner: Any, mode: MusicMode, lyricLines: Int, titleChanges: Int,
         lyricField: ClusterLyricState.Field, hideReason: HideReason, confirmedAfterMs: Long,
-        coverDelayMs: Long, fit: Fit, trackRevision: Long = 0, progress: Progress = Progress.HIDDEN) {
+        coverDelayMs: Long, fit: Fit, trackRevision: Long = 0, progress: Progress = Progress.HIDDEN,
+        lyricSource: ClusterLyricState.Source = if (lyricField == ClusterLyricState.Field.NONE)
+            ClusterLyricState.Source.NONE else ClusterLyricState.Source.DETECTED) {
         views[owner] = Music(mode, lyricLines.coerceIn(0, 2), titleChanges.coerceAtLeast(0),
             lyricField, hideReason, confirmedAfterMs.coerceAtLeast(-1), coverDelayMs.coerceAtLeast(-1), fit,
-            trackRevision, progress)
+            trackRevision, progress, lyricSource)
         changed()
     }
 
@@ -102,7 +105,8 @@ internal object ClusterCardDiagnostics {
             "hideReason=${music.hideReason.value} lyricConfirmedAfterMs=${music.confirmedAfterMs} " +
             "coverDelayMs=${music.coverDelayMs} nowPlayingUpdates=$nowPlayingUpdates " +
             "lineChanges=$lineChanges fit=${music.fit.name.lowercase(Locale.ROOT)} " +
-            "progress=${music.progress.name.lowercase(Locale.ROOT)}"
+            "progress=${music.progress.name.lowercase(Locale.ROOT)} " +
+            "lyricSource=${music.lyricSource.name.lowercase(Locale.ROOT)}"
     }
 
     fun turnReport(): String? = turns.values.lastOrNull()?.let {
@@ -138,7 +142,7 @@ internal object ClusterCardDiagnostics {
             listener?.invoke(report())
         }
         val musicKey = listOf(music.mode, music.hideReason, music.fit, music.trackRevision,
-            music.confirmedAfterMs, music.coverDelayMs, music.progress)
+            music.confirmedAfterMs, music.coverDelayMs, music.progress, music.lyricSource)
         if (musicKey != lastMusicKey) {
             lastMusicKey = musicKey
             listener?.invoke(musicReport())

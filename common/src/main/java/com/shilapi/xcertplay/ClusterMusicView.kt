@@ -81,7 +81,9 @@ internal class ClusterMusicView(context: Context) : View(context) {
                 artworkChangedAt = now
             }
             val trackChanged = lastTrackRevision != next.lyrics.trackRevision
-            if (trackChanged || snapshot.lyrics.current != next.lyrics.current) {
+            if (trackChanged || snapshot.lyrics.current != next.lyrics.current ||
+                ((snapshot.lyrics.delimiterMode || next.lyrics.delimiterMode) &&
+                    (snapshot.lyrics.next != next.lyrics.next || snapshot.lyrics.source != next.lyrics.source))) {
                 previousInfo = snapshot.info
                 previousLyric = snapshot.lyrics.current
                 previousLyricState = snapshot.lyrics
@@ -125,6 +127,11 @@ internal class ClusterMusicView(context: Context) : View(context) {
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
         updateProgressTick()
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w > 0 && h > 0 && isAttachedToWindow) reportDiagnostics(cardLayout().fit)
     }
 
     override fun onVisibilityAggregated(isVisible: Boolean) {
@@ -185,11 +192,22 @@ internal class ClusterMusicView(context: Context) : View(context) {
             visibility != VISIBLE -> ClusterCardDiagnostics.HideReason.EXPIRED
             else -> ClusterCardDiagnostics.HideReason.NONE
         }
-        val lines = if (lyrics.hasLyrics) listOf(lyrics.previous, lyrics.current).count { it != null } else 0
+        val lines = if (mode == ClusterCardDiagnostics.MusicMode.LYRICS) {
+            val layout = if (width > 0 && height > 0) {
+                val card = cardLayout()
+                layoutText(card.text, card.card.height(), lyrics.current.orEmpty(),
+                    if (lyrics.delimiterMode) null else lyrics.previous, lyrics.information(snapshot.info),
+                    true, ClusterCardPalette.of(night), 1f, lyrics.delimiterMode || card.progressRow != null,
+                    if (lyrics.delimiterMode) lyrics.next else null)
+            } else null
+            (if (lyrics.current.isNullOrBlank()) 0 else 1) + if (layout != null) {
+                listOf(layout.previous, layout.next).count { it != null }
+            } else if ((if (lyrics.delimiterMode) lyrics.next else lyrics.previous) != null) 1 else 0
+        } else 0
         ClusterCardDiagnostics.music(this, mode, lines, lyrics.titleChanges, lyrics.lyricField, reason,
             lyrics.confirmedAfterMs, snapshot.coverDelayMs, fit, lyrics.trackRevision,
             if (mode != ClusterCardDiagnostics.MusicMode.NONE && snapshot.hasProgress)
-                ClusterCardDiagnostics.Progress.SHOWN else ClusterCardDiagnostics.Progress.HIDDEN)
+                ClusterCardDiagnostics.Progress.SHOWN else ClusterCardDiagnostics.Progress.HIDDEN, lyrics.source)
     }
 
     internal data class CardLayout(val card: RectF, val artwork: RectF, val text: RectF,
@@ -312,20 +330,22 @@ internal class ClusterMusicView(context: Context) : View(context) {
         if (previousLyric != null && textProgress < 1f) {
             val oldState = previousLyricState
             val old = layoutText(bounds, cardHeight, previousLyric.orEmpty(),
-                oldState?.previous?.takeIf { oldState.hasLyrics },
+                oldState?.previous?.takeIf { oldState.hasLyrics && !oldState.delimiterMode },
                 previousInfo?.let { oldState?.information(it) }, true, palette, fade * (1f - textProgress),
-                protectMainLines)
+                protectMainLines || oldState?.delimiterMode == true, oldState?.next)
             drawLyricsLayout(canvas, bounds.left, old)
         }
-        val layout = layoutText(bounds, cardHeight, snapshot.lyrics.current.orEmpty(),
-            snapshot.lyrics.previous, snapshot.lyrics.information(snapshot.info), true, palette, fade * textProgress,
-            protectMainLines)
+        val state = snapshot.lyrics
+        val layout = layoutText(bounds, cardHeight, state.current.orEmpty(),
+            if (state.delimiterMode) null else state.previous, state.information(snapshot.info),
+            true, palette, fade * textProgress, protectMainLines || state.delimiterMode, state.next)
         drawLyricsLayout(canvas, bounds.left, layout)
     }
 
     private fun drawLyricsLayout(canvas: Canvas, x: Float, layout: CardTextLayout) {
         layout.previous?.let { drawSingle(canvas, x, it) }
         drawMain(canvas, x, layout)
+        layout.next?.let { drawSingle(canvas, x, it) }
         layout.detail?.let { drawSingle(canvas, x, it) }
     }
 
@@ -385,10 +405,11 @@ internal class ClusterMusicView(context: Context) : View(context) {
     }
 
     internal data class CardTextLayout(val main: StaticLayout, val mainTop: Float,
-        val previous: TextLine?, val detail: TextLine?)
+        val previous: TextLine?, val detail: TextLine?, val next: TextLine? = null)
 
     internal fun layoutText(bounds: RectF, cardHeight: Float, current: String, previous: String?, detail: String?,
-        lyrics: Boolean, palette: ClusterCardPalette, alpha: Float, protectMainLines: Boolean = false): CardTextLayout {
+        lyrics: Boolean, palette: ClusterCardPalette, alpha: Float, protectMainLines: Boolean = false,
+        next: String? = null): CardTextLayout {
         val minimum = minimumTextSize()
         val gap = cardHeight * .03f
         fun line(text: String?, size: Float, color: Int, lineAlpha: Float): TextLine? {
@@ -404,33 +425,39 @@ internal class ClusterMusicView(context: Context) : View(context) {
         }
         var previousLine = if (lyrics) line(previous, cardHeight * .08f, palette.previousLyric,
             alpha * palette.previousLyricAlpha / 255f) else null
+        var nextLine = if (lyrics) line(next, cardHeight * .08f, palette.previousLyric,
+            alpha * palette.previousLyricAlpha / 255f) else null
         var detailLine = line(detail, cardHeight * if (lyrics) .065f else .085f, palette.secondary, alpha)
         val minMain = maxOf(minimum, cardHeight * if (lyrics) .085f else .095f)
         val maxMain = maxOf(minimum, cardHeight * if (lyrics) .115f else .14f)
         val minPaint = TextPaint(textPaint).apply { textSize = minMain }
         val minHeight = minPaint.descent() - minPaint.ascent() + 1f
         fun available(): Float = bounds.height() -
-            (previousLine?.let { it.height + gap } ?: 0f) - (detailLine?.let { it.height + gap } ?: 0f)
+            (previousLine?.let { it.height + gap } ?: 0f) - (nextLine?.let { it.height + gap } ?: 0f) -
+            (detailLine?.let { it.height + gap } ?: 0f)
         if (lyrics && protectMainLines) {
             val mainPaint = TextPaint(textPaint).apply { textSize = maxMain }
             val natural = StaticLayout.Builder.obtain(current, 0, current.length, mainPaint,
                 bounds.width().toInt().coerceAtLeast(1)).setIncludePad(false).build()
             val mainHeight = natural.getLineBottom(min(natural.lineCount, 3) - 1).toFloat()
+            if (available() < mainHeight) nextLine = null
             if (available() < mainHeight) previousLine = null
             if (available() < mainHeight) detailLine = null
         }
+        if (available() < minHeight) nextLine = null
         if (available() < minHeight) previousLine = null
         if (available() < minHeight) detailLine = null
         val main = fittedText(current, bounds.width(), maxMain, minMain, if (lyrics) 3 else 2,
             available().coerceAtLeast(0f), if (lyrics) palette.lyric else palette.primary, alpha)
         val blockHeight = main.height + (previousLine?.let { it.height + gap } ?: 0f) +
-            (detailLine?.let { it.height + gap } ?: 0f)
+            (nextLine?.let { it.height + gap } ?: 0f) + (detailLine?.let { it.height + gap } ?: 0f)
         var top = maxOf(bounds.top, bounds.centerY() - blockHeight / 2f)
         previousLine = previousLine?.copy(top = top)?.also { top += it.height + gap }
         val mainTop = top
         top += main.height + gap
+        nextLine = nextLine?.copy(top = top)?.also { top += it.height + gap }
         detailLine = detailLine?.copy(top = top)
-        return CardTextLayout(main, mainTop, previousLine, detailLine)
+        return CardTextLayout(main, mainTop, previousLine, detailLine, nextLine)
     }
 
     private fun minimumTextSize(): Float =

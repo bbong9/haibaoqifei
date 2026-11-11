@@ -15,10 +15,18 @@ internal data class ClusterLyricState(
     val startedAt: Long = 0L,
     val confirmedAfterMs: Long = -1L,
     val trackRevision: Long = 0L,
+    val delimiterMode: Boolean = false,
+    val next: String? = null,
 ) {
     enum class Field { TITLE, ARTIST, NONE }
+    enum class Source { DELIMITER, DETECTED, NONE }
 
     val hasLyrics: Boolean get() = lyricField != Field.NONE
+    val source: Source get() = when {
+        delimiterMode -> Source.DELIMITER
+        hasLyrics -> Source.DETECTED
+        else -> Source.NONE
+    }
     private val artistIsCandidate: Boolean get() = lyricField == Field.ARTIST ||
         (lyricField == Field.NONE && artistChanges > 0 && titleChanges == 0)
     val current: String? get() = if (artistIsCandidate) artistCurrent else titleCurrent
@@ -30,19 +38,45 @@ internal data class ClusterLyricState(
 
     fun update(old: CarPlayNowPlaying, next: CarPlayNowPlaying, now: Long): ClusterLyricState {
         if (next == CarPlayNowPlaying()) return ClusterLyricState(trackRevision = trackRevision + if (active) 1 else 0)
+        val pair = delimiterLyrics(next.title, next.artist)
         val lateFirstArtwork = old.artworkTransferId == null && next.artworkTransferId != null &&
             old.sourceApp == next.sourceApp && old.artist == next.artist && old.album == next.album &&
             old.durationMillis == next.durationMillis && old.title == next.title
         // With a stable title, artist may be the lyric field. Leave the shared identity
         // function and its media-cache caller untouched; other identity fields still apply.
-        val identityOld = if (old.title == next.title && lyricField != Field.TITLE) old.copy(artist = next.artist) else old
-        val newTrack = !active || (albumTrackChanged(identityOld, next) && !lateFirstArtwork)
+        // Delimited lyrics also change both fields at the first line, and a seek can
+        // change title and position together without starting a different track.
+        val delimiterIdentity = delimiterMode || pair != null
+        val identityOld = when {
+            delimiterIdentity && old.album == next.album && old.durationMillis == next.durationMillis ->
+                old.copy(title = next.title, artist = next.artist)
+            old.title == next.title && lyricField != Field.TITLE -> old.copy(artist = next.artist)
+            else -> old
+        }
+        val identityChanged = if (delimiterIdentity) {
+            old.album != next.album || old.durationMillis != next.durationMillis ||
+                old.artworkTransferId != next.artworkTransferId || old.sourceApp != next.sourceApp ||
+                albumTrackChanged(identityOld, next)
+        } else albumTrackChanged(identityOld, next) && !lateFirstArtwork
+        val newTrack = !active || identityChanged
         val title = next.title?.takeIf { it.isNotBlank() }
         val artist = next.artist?.takeIf { it.isNotBlank() }
-        if (newTrack) return ClusterLyricState(
-            active = true, titleCurrent = title, artistCurrent = artist, startedAt = now,
-            trackRevision = trackRevision + 1,
-        )
+        if (newTrack) return ClusterLyricState(active = true, lyricField = if (pair != null) Field.TITLE else Field.NONE,
+            titleCurrent = pair?.first ?: title, artistCurrent = artist, startedAt = now,
+            confirmedAfterMs = if (pair != null) 0L else -1L, trackRevision = trackRevision + 1,
+            delimiterMode = pair != null, next = pair?.second)
+        if (delimiterMode || pair != null) {
+            val current = pair?.first ?: title?.trim() ?: titleCurrent
+            return copy(
+                lyricField = Field.TITLE,
+                titleCurrent = current,
+                titlePrevious = if (current != null && current != titleCurrent) titleCurrent else titlePrevious,
+                artistCurrent = artist ?: artistCurrent,
+                confirmedAfterMs = if (!hasLyrics) (now - startedAt).coerceAtLeast(0L) else confirmedAfterMs,
+                delimiterMode = true,
+                next = if (title == null) this.next else pair?.second,
+            )
+        }
         val titleChanged = title != null && titleCurrent != null && title != titleCurrent
         val artistChanged = artist != null && artistCurrent != null && artist != artistCurrent
         val titleBecameUnstable = title != null && title != titleCurrent
@@ -74,5 +108,15 @@ internal data class ClusterLyricState(
             confirmedAfterMs = if (lyricField == Field.NONE && nextField != Field.NONE) (now - startedAt).coerceAtLeast(0L)
                 else confirmedAfterMs,
         )
+    }
+
+    private fun delimiterLyrics(title: String?, artist: String?): Pair<String, String>? {
+        if (title == null || artist?.contains(" · ") != true) return null
+        val separator = " ‖ "
+        val index = title.indexOf(separator)
+        if (index < 0) return null
+        val current = title.substring(0, index).trim()
+        val next = title.substring(index + separator.length).trim()
+        return if (current.isNotEmpty() && next.isNotEmpty()) current to next else null
     }
 }
