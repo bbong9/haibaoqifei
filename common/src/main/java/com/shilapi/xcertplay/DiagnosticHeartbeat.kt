@@ -68,11 +68,20 @@ internal data class HeartbeatSnapshot(
 internal class VideoStallTracker {
     private var lowSince: Long? = null
     private var reported = false
+    private var foregroundLowSince: Long? = null
+    private var foregroundStalled = false
     private var problemReported = false
 
     fun sample(startMs: Long, nowMs: Long, receivedFps: Double, shownFps: Double,
         activity: String, surface: String): String? {
+        val foregroundValid = activity == "resumed" && surface == "valid"
         if (receivedFps < 5.0 || shownFps < 5.0) {
+            if (foregroundValid) {
+                val foregroundStart = foregroundLowSince ?: startMs.also { foregroundLowSince = it }
+                if (((nowMs - foregroundStart).coerceAtLeast(0)) / 1000 >= 10) foregroundStalled = true
+            } else {
+                clearForeground()
+            }
             val start = lowSince ?: startMs.also { lowSince = it }
             val duration = ((nowMs - start).coerceAtLeast(0)) / 1000
             if (!reported && duration >= 10) {
@@ -81,11 +90,11 @@ internal class VideoStallTracker {
                     "durationS=$duration activity=$activity surface=$surface"
             }
         } else {
+            clearForeground()
             val start = lowSince
             lowSince = null
             if (reported && start != null) {
                 reported = false
-                problemReported = false
                 return "Video stall: ended durationS=${((nowMs - start).coerceAtLeast(0)) / 1000}"
             }
         }
@@ -93,12 +102,22 @@ internal class VideoStallTracker {
     }
 
     fun shouldRecordProblem(activity: String, surface: String): Boolean {
-        if (!reported || problemReported || activity != "resumed" || surface != "valid") return false
+        if (!foregroundStalled || problemReported || activity != "resumed" || surface != "valid") return false
         problemReported = true
         return true
     }
 
-    fun reset() { lowSince = null; reported = false; problemReported = false }
+    fun clearForeground() {
+        foregroundLowSince = null
+        foregroundStalled = false
+        problemReported = false
+    }
+
+    fun reset() {
+        lowSince = null
+        reported = false
+        clearForeground()
+    }
 }
 
 private class DiagnosticVideoMeter {
@@ -201,12 +220,18 @@ internal object DiagnosticHeartbeat {
         this.sink = sink
         this.surface = surface
     }
-    fun state(owner: Any, value: String) { if (this.owner === owner) activity = value }
+    fun state(owner: Any, value: String) {
+        if (this.owner === owner) {
+            activity = value
+            if (value != "resumed") stall.clearForeground()
+        }
+    }
     fun detach(owner: Any) {
         if (this.owner !== owner) return
         this.owner = null
         sink = null
         surface = null
         activity = "stopped"
+        stall.clearForeground()
     }
 }

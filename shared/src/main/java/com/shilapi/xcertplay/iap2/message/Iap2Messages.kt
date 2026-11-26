@@ -275,18 +275,19 @@ object Iap2ControlMessages {
         optionalVoid(5, maxNonSiphoningCurrentExceeded)
     }
 
-    fun startNowPlayingUpdates(): Iap2Frame =
+    fun startNowPlayingUpdates(includeArtwork: Boolean = true): Iap2Frame =
         Iap2Messages.build(Iap2Endpoints.START_NOW_PLAYING_UPDATES) {
             group(0) {
-                listOf(1, 4, 6, 12, 26).forEach(::void)
+                val mediaItemAttributes = if (includeArtwork) listOf(1, 4, 6, 12, 26) else listOf(1, 4, 6, 12)
+                mediaItemAttributes.forEach(::void)
             }
             group(1) {
                 listOf(0, 1, 7).forEach(::void)
             }
         }
 
-    fun subscriptions(): List<Iap2Frame> = listOf(
-        startNowPlayingUpdates(),
+    fun subscriptions(includeNowPlayingArtwork: Boolean = true): List<Iap2Frame> = listOf(
+        startNowPlayingUpdates(includeArtwork = includeNowPlayingArtwork),
         Iap2Messages.build(Iap2Endpoints.START_ROUTE_GUIDANCE_UPDATES) {
             u16(0, 42)
             void(1)

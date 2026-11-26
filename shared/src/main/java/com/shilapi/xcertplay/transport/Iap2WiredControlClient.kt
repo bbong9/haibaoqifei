@@ -163,7 +163,8 @@ class Iap2WiredControlClient(
             Iap2ControlMessages.powerSourceUpdate(availableCurrentMilliAmps, charging = true)
 
         /** Exact five subscription requests emitted by LIVI's wired bring-up. */
-        fun subscriptions(): List<Iap2Frame> = Iap2ControlMessages.subscriptions()
+        fun subscriptions(includeNowPlayingArtwork: Boolean = true): List<Iap2Frame> =
+            Iap2ControlMessages.subscriptions(includeNowPlayingArtwork = includeNowPlayingArtwork)
 
         /** Builds the wired-only CarPlayStartSession message; no NCM or AirPlay socket is opened. */
         fun carPlayStartSession(endpoint: Iap2WiredCarPlayEndpoint): Iap2Frame =

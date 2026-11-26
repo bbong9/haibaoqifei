@@ -35,6 +35,7 @@ class Iap2WirelessControlClient(
         keepAliveAfterDeadline: () -> Boolean = { false },
         onProgress: (String) -> Unit = {},
         onWifiInfoSent: () -> Unit = {},
+        includeNowPlayingArtwork: Boolean = true,
     ): Iap2WirelessControlResult {
         require(identification.wireless != null) {
             "Wireless control requires an Iap2IdentificationConfig with wireless transport"
@@ -56,7 +57,7 @@ class Iap2WirelessControlClient(
         stage = Iap2WirelessControlStage.AUTHENTICATED
         onProgress("iap2 authentication accepted")
 
-        for (subscription in Iap2WiredControlClient.subscriptions()) {
+        for (subscription in Iap2WiredControlClient.subscriptions(includeNowPlayingArtwork = includeNowPlayingArtwork)) {
             session.send(subscription, deadline.requireRemaining())
         }
         stage = Iap2WirelessControlStage.SUBSCRIBED

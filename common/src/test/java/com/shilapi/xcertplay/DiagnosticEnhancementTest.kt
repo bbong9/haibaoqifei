@@ -390,9 +390,42 @@ class DiagnosticEnhancementTest {
         val stall = VideoStallTracker()
         assertNull(stall.sample(0, 5_000, 1.0, 0.0, "paused", "none"))
         assertNotNull(stall.sample(5_000, 10_000, 1.0, 0.0, "paused", "none"))
+        assertNull(stall.sample(10_000, 20_000, 1.0, 0.0, "stopped", "none"))
         assertFalse(stall.shouldRecordProblem("paused", "none"))
         assertFalse(stall.shouldRecordProblem("stopped", "valid"))
         assertFalse(stall.shouldRecordProblem("resumed", "none"))
+        // Background low-fps time must not carry over and trigger immediately on returning to foreground.
+        assertFalse(stall.shouldRecordProblem("resumed", "valid"))
+        assertNull(stall.sample(20_000, 23_000, 1.0, 0.0, "resumed", "valid"))
+        assertFalse(stall.shouldRecordProblem("resumed", "valid"))
+        assertNull(stall.sample(23_000, 25_000, 1.0, 0.0, "resumed", "valid"))
+        assertFalse(stall.shouldRecordProblem("resumed", "valid"))
+        assertNull(stall.sample(25_000, 30_000, 1.0, 0.0, "resumed", "valid"))
+        assertTrue(stall.shouldRecordProblem("resumed", "valid"))
+        assertFalse(stall.shouldRecordProblem("resumed", "valid"))
+    }
+
+    @Test fun foregroundStallTimerResetsOnBackgroundSurfaceLossAndFpsRecovery() {
+        val stall = VideoStallTracker()
+        assertNull(stall.sample(0, 5_000, 1.0, 0.0, "resumed", "valid"))
+        assertFalse(stall.shouldRecordProblem("resumed", "valid"))
+        // Leaving foreground resets foreground stall timing before reaching 10s.
+        assertNotNull(stall.sample(5_000, 10_000, 1.0, 0.0, "stopped", "none"))
+        assertFalse(stall.shouldRecordProblem("resumed", "valid"))
+        assertNull(stall.sample(10_000, 15_000, 1.0, 0.0, "resumed", "valid"))
+        assertFalse(stall.shouldRecordProblem("resumed", "valid"))
+        // Losing the surface also resets foreground stall timing.
+        assertNull(stall.sample(15_000, 20_000, 1.0, 0.0, "resumed", "none"))
+        assertNull(stall.sample(20_000, 25_000, 1.0, 0.0, "resumed", "valid"))
+        assertFalse(stall.shouldRecordProblem("resumed", "valid"))
+        assertNull(stall.sample(25_000, 30_000, 1.0, 0.0, "resumed", "valid"))
+        assertTrue(stall.shouldRecordProblem("resumed", "valid"))
+        assertFalse(stall.shouldRecordProblem("resumed", "valid"))
+        // Recovering normal fps and stalling again for 10 continuous foreground seconds reports once more.
+        assertNotNull(stall.sample(30_000, 35_000, 60.0, 60.0, "resumed", "valid"))
+        assertNull(stall.sample(35_000, 40_000, 1.0, 0.0, "resumed", "valid"))
+        assertFalse(stall.shouldRecordProblem("resumed", "valid"))
+        assertNotNull(stall.sample(40_000, 45_000, 1.0, 0.0, "resumed", "valid"))
         assertTrue(stall.shouldRecordProblem("resumed", "valid"))
         assertFalse(stall.shouldRecordProblem("resumed", "valid"))
     }

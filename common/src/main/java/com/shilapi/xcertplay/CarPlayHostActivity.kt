@@ -650,6 +650,8 @@ open class CarPlayHostActivity : ComponentActivity() {
     // The scheduled retry, and whether its failure asked the driver to turn Bluetooth on. Bluetooth
     // turning on then runs it at once, instead of after a back-off of up to 30 s.
     private var pendingReconnect: Runnable? = null
+    private var pendingReconnectDelayMillis = 0L
+    private var pendingReconnectEarlyTriggered = false
     private var slowRetry: Runnable? = null
     private var slowRetryTrigger = "timer"
     private var slowRetryDeferredAfterMenu = false
@@ -680,7 +682,8 @@ open class CarPlayHostActivity : ComponentActivity() {
     }
     private val bluetoothConnectedReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action != BluetoothDevice.ACTION_ACL_CONNECTED || slowRetry == null) return
+            if (intent.action != BluetoothDevice.ACTION_ACL_CONNECTED) return
+            if (slowRetry == null && !canRunPendingWirelessRetryNow("bluetooth")) return
             val selected = DiPlayPreferences.phoneAddress(context)
             if (selected != null) {
                 if (Build.VERSION.SDK_INT >= 31 &&
@@ -694,7 +697,11 @@ open class CarPlayHostActivity : ComponentActivity() {
                 val address = runCatching { device.address }.getOrNull() ?: return
                 if (!address.equals(selected, ignoreCase = true)) return
             }
-            runSlowRetryNow("bluetooth")
+            if (slowRetry != null) {
+                runSlowRetryNow("bluetooth")
+            } else {
+                runPendingWirelessRetryNow("bluetooth")
+            }
         }
     }
     // How often the current controller reached its control loop, and whether a loss came after the
@@ -1296,7 +1303,11 @@ open class CarPlayHostActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         DiagnosticHeartbeat.state(this, "resumed")
-        runSlowRetryNow("resume")
+        if (slowRetry != null) {
+            runSlowRetryNow("resume")
+        } else {
+            runPendingWirelessRetryNow("resume")
+        }
         runCatching { StartupTimeline.event(this, "HOST_RESUME") }
         if (SealPerformanceProfile.enabled(this) && usbAttachments == null) {
             usbAttachments = IphoneUsbConnection.observe(this) { device ->
@@ -6225,6 +6236,8 @@ open class CarPlayHostActivity : ComponentActivity() {
         val retry = Runnable {
             reconnectScheduled = false
             pendingReconnect = null
+            pendingReconnectDelayMillis = 0L
+            pendingReconnectEarlyTriggered = false
             reconnectWaitsForBluetooth = false
             reconnectWaitsForWifi = false
             if (menuOpen && generation == restartGeneration) recoveryPendingAfterMenu = true
@@ -6246,6 +6259,8 @@ open class CarPlayHostActivity : ComponentActivity() {
             restartCarPlay("Reconnecting after $reason")
         }
         pendingReconnect = retry
+        pendingReconnectDelayMillis = delayMillis
+        pendingReconnectEarlyTriggered = false
         reconnectWaitsForBluetooth = englishReason.contains(BluetoothRadioCheck.RADIO_OFF_MARK, true)
         reconnectWaitsForWifi = waitsForWifi
         mainHandler.postDelayed(retry, delayMillis)
@@ -6299,6 +6314,29 @@ open class CarPlayHostActivity : ComponentActivity() {
         mainHandler.post(retry)
     }
 
+    private fun canRunPendingWirelessRetryNow(trigger: String): Boolean {
+        if (!wirelessEnabled || !CarPlayBackgroundSession.isOwner(this)) return false
+        if (shuttingDown.get() || menuOpen || handshakeResetInProgress || startupRetryStopped) return false
+        if (!reconnectScheduled || pendingReconnect == null || pendingReconnectEarlyTriggered) return false
+        if (reconnectWaitsForBluetooth || reconnectWaitsForWifi) return false
+        if (trigger == "resume" && pendingReconnectDelayMillis <= RECONNECT_DELAY_MILLIS && reconnectAttempts < 2) {
+            return false
+        }
+        return true
+    }
+
+    private fun runPendingWirelessRetryNow(trigger: String) {
+        if (!canRunPendingWirelessRetryNow(trigger)) return
+        val retry = pendingReconnect ?: return
+        pendingReconnectEarlyTriggered = true
+        pendingReconnectDelayMillis = 0L
+        reconnectAttempts = 0
+        appendLog("wireless reconnect early wakeup trigger=$trigger")
+        mainHandler.removeCallbacks(retry)
+        mainHandler.post(retry)
+        runCatching { StartupTimeline.event(this, "HOST_RETRY_EARLY", "trigger" to trigger) }
+    }
+
     /** Full-stack fallback when an AirPlay-only reconnect is unavailable. */
     private fun restartCarPlay(reason: String) {
         if (!CarPlayBackgroundSession.isOwner(this)) return
@@ -6315,6 +6353,8 @@ open class CarPlayHostActivity : ComponentActivity() {
         runCatching { StartupTimeline.event(this, "HOST_RESTART", "generation" to generation, "reason" to reason) }
         pendingReconnect?.let { mainHandler.removeCallbacks(it) }
         pendingReconnect = null
+        pendingReconnectDelayMillis = 0L
+        pendingReconnectEarlyTriggered = false
         reconnectScheduled = false
         handshakeResetInProgress = true
         callPopupSessionReady = false

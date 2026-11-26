@@ -1659,6 +1659,7 @@ class CarPlayController(
                     diagnostics.controlProgress(message)
                     debugLog(message)
                 },
+                includeNowPlayingArtwork = wirelessLinkIncludesNowPlayingArtwork(Iap2WirelessLinkRole.BLUETOOTH_BOOTSTRAP),
             )
             if (isStaleWirelessRun(generation)) {
                 return
@@ -1758,6 +1759,7 @@ class CarPlayController(
                         },
                         onIncoming = ::onRouteFrame,
                         onProgress = { message -> debugLog("iAP tunnel $message") },
+                        includeNowPlayingArtwork = wirelessLinkIncludesNowPlayingArtwork(Iap2WirelessLinkRole.RUNTIME_TUNNEL),
                     )
                     if (closed || generation != wirelessGeneration.get()) return@execute
                     when (result.terminal) {
@@ -3322,5 +3324,8 @@ class CarPlayController(
         private const val EXECUTOR_CLOSE_TIMEOUT_MILLIS = 2_000L
         private const val ADAPTER_ADDRESS_PLACEHOLDER = "02:00:00:00:00:00"
         private val BLUETOOTH_ADDRESS = Regex("^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$")
+
+        internal fun wirelessLinkIncludesNowPlayingArtwork(role: Iap2WirelessLinkRole): Boolean =
+            role == Iap2WirelessLinkRole.RUNTIME_TUNNEL
     }
 }
