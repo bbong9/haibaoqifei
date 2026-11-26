@@ -795,9 +795,9 @@ class AirPlaySession(
 
         debugLog(
             "airplay TEARDOWN types=${types ?: "all"} activeBefore=$activeStreams " +
-                "body=${request.body.size} bytes payload=$decodedBody",
+                "bytes=${request.body.size}",
         )
-        trace { "airplay TEARDOWN raw${request.body.size}Hex=${request.body.toHex()}" }
+        trace { "airplay TEARDOWN payload=$decodedBody raw${request.body.size}Hex=${request.body.toHex()}" }
 
         // Restore wheel input before releasing media resources, which may take time to close.
         if (types == null || STREAM_TYPE_MAIN_SCREEN in types) mainScreenToken = null

@@ -45,6 +45,7 @@ internal class AudioFocusCoordinator(
     private val enabled: Boolean,
     private val muteMediaOnTransientLoss: Boolean = true,
     private val report: (String) -> Unit = {},
+    private val mediaFocusExternallyOwned: Boolean = false,
 ) {
     private data class Entry(val channel: AudioChannel, val attributes: AudioAttributes, var appliedVolume: Float = FULL_VOLUME)
 
@@ -52,22 +53,27 @@ internal class AudioFocusCoordinator(
     private val active = LinkedHashMap<AudioTrack, Entry>()
     private var request: AudioFocusRequestCompat? = null
     private var requestedChannel: AudioChannel? = null
+    private var externalMediaLogged = false
     private var mediaVolume = FULL_VOLUME
     private var closed = false
     private var focusGeneration = 0L
     private var currentListener = listenerFor(focusGeneration)
     internal val listener: AudioManager.OnAudioFocusChangeListener get() = currentListener
 
+    private fun hasExternalMediaFocus(): Boolean =
+        mediaFocusExternallyOwned && active.values.any { it.channel == AudioChannel.MEDIA }
+
     private fun listenerFor(generation: Long) = AudioManager.OnAudioFocusChangeListener { change ->
         synchronized(this) {
+            val hasFocus = request != null || hasExternalMediaFocus()
             // Android may have queued callbacks before a request was abandoned or replaced.
-            if (generation != focusGeneration || request == null || active.isEmpty()) {
+            if (generation != focusGeneration || !hasFocus || active.isEmpty()) {
                 // Dropping this silently hides the one window that matters: between a telephony
                 // track closing and media reopening, a head unit that keeps focus looks like
                 // nothing at all. Say the callback arrived and why it was not acted on.
                 runCatching {
                     report("Audio: focus change=$change dropped" +
-                        " stale=${generation != focusGeneration} noRequest=${request == null}" +
+                        " stale=${generation != focusGeneration} noRequest=${!hasFocus}" +
                         " activeTracks=${active.size}")
                 }
                 return@synchronized
@@ -116,32 +122,61 @@ internal class AudioFocusCoordinator(
     }
 
     private fun refreshRequest() {
-        val primary = active.values.maxByOrNull { it.channel.focusPriority() }
-        if (primary == null) {
+        if (active.isEmpty()) {
             focusGeneration += 1
+            currentListener = listenerFor(focusGeneration)
             val abandoned = request
             request = null
             requestedChannel = null
+            externalMediaLogged = false
             mediaVolume = FULL_VOLUME
             manager?.let { abandoned?.abandon(it) }
             return
         }
-        if (request != null && requestedChannel == primary.channel) return
+        val localPrimary = active.values
+            .filterNot { mediaFocusExternallyOwned && it.channel == AudioChannel.MEDIA }
+            .maxByOrNull { it.channel.focusPriority() }
+        if (localPrimary == null) {
+            val abandoned = request
+            if (abandoned != null) {
+                val previousChannel = requestedChannel
+                focusGeneration += 1
+                currentListener = listenerFor(focusGeneration)
+                request = null
+                requestedChannel = null
+                manager?.let(abandoned::abandon)
+                val channelName = if (previousChannel == AudioChannel.PHONE) "CALL" else previousChannel?.name
+                val line = "Audio: focus released channel=$channelName activeTracks=${active.size} externalMedia=true"
+                Log.i(TAG, line)
+                runCatching { report(line) }
+            }
+            if (!externalMediaLogged) {
+                externalMediaLogged = true
+                val line = "Audio: focus delegated channel=MEDIA activeTracks=${active.size}"
+                Log.i(TAG, line)
+                runCatching { report(line) }
+            }
+            return
+        }
+        externalMediaLogged = false
+        if (request != null && requestedChannel == localPrimary.channel) return
         focusGeneration += 1
         manager?.let { request?.abandon(it) }
-        val gain = when (primary.channel) {
+        val gain = when (localPrimary.channel) {
             AudioChannel.MEDIA -> AudioManager.AUDIOFOCUS_GAIN
             AudioChannel.PHONE -> AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
             AudioChannel.ASSISTANT -> AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
             AudioChannel.NAVIGATION -> return
         }
         currentListener = listenerFor(focusGeneration)
-        val next = AudioFocusRequestCompat(gain, primary.attributes, currentListener, Handler(Looper.getMainLooper()))
+        val next = AudioFocusRequestCompat(gain, localPrimary.attributes, currentListener, Handler(Looper.getMainLooper()))
         request = next
-        requestedChannel = primary.channel
+        requestedChannel = localPrimary.channel
         val result = manager?.let(next::request)
-        if (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) setMediaVolume(FULL_VOLUME)
-        val line = "Audio: focus requested channel=${primary.channel} gain=$gain granted=$result activeTracks=${active.size}"
+        if (localPrimary.channel == AudioChannel.MEDIA && result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+            setMediaVolume(FULL_VOLUME)
+        }
+        val line = "Audio: focus requested channel=${localPrimary.channel} gain=$gain granted=$result activeTracks=${active.size}"
         Log.i(TAG, line)
         runCatching { report(line) }
     }
@@ -222,6 +257,8 @@ class AndroidMediaSink(
     private val mtkDecoderTuningEnabled: Boolean = false,
     /** Opt-in (#946): navigation prompts request duckable focus while the iPhone ducks audio. Needs [audioFocusEnabled]. */
     navigationPromptAudioFocus: Boolean = false,
+    /** True when the media-key session already owns USAGE_MEDIA / AUDIOFOCUS_GAIN for this process. */
+    mediaFocusExternallyOwned: Boolean = false,
 ) : MediaSink {
     // Each downlink publishes its own reference; a mic must match that stream and sample rate.
     private val callEchoReferences = ConcurrentHashMap<AudioStreamId, EchoReference>()
@@ -233,6 +270,7 @@ class AndroidMediaSink(
         audioFocusEnabled,
         audioFocusAutoYield,
         onAudioDiagnostic,
+        mediaFocusExternallyOwned = audioFocusEnabled && mediaFocusExternallyOwned,
     )
 
     private val navigationPromptFocus = NavigationPromptFocus(

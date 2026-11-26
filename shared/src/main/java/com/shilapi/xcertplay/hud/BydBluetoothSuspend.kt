@@ -1,15 +1,20 @@
 package com.shilapi.xcertplay.hud
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
 import android.content.Context
+import android.content.pm.PackageManager
+import android.content.res.Resources
+import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 
-/** Optional radio pause using already-authorized local ADB; pairing is never changed. */
+/** Optional radio pause using local ADB shell with symmetric BluetoothAdapter fallback; pairing is never changed. */
 object BydBluetoothSuspend {
     private const val TAG = "DiPlay-BT-Suspend"
     private const val PREFS = "diplay_bt_suspend"
@@ -22,11 +27,31 @@ object BydBluetoothSuspend {
     private val gate = Any()
     private var lease: BluetoothSuspendLease? = null
     private var pending: ScheduledFuture<*>? = null
+    @Volatile private var lastPauseResult: BluetoothRadioResult? = null
+    @Volatile private var lastRestoreResult: BluetoothRadioResult? = null
 
     private fun lease(context: Context): BluetoothSuspendLease = synchronized(gate) {
         lease ?: run {
             val app = context.applicationContext
             val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            var created: BluetoothSuspendLease? = null
+            val radioSwitch = BluetoothRadioSwitch(
+                runShell = { enabled ->
+                    // A non-null shell reply is not evidence that the radio changed state.
+                    shell.run(app, if (enabled) "svc bluetooth enable" else "svc bluetooth disable")
+                },
+                adapterAllowed = {
+                    BluetoothAdapterPolicy.adapterAllowed(
+                        sdkInt = Build.VERSION.SDK_INT,
+                        consentRequired = BluetoothAdapterPolicy.wirelessConsentRequired(Resources.getSystem()),
+                        bluetoothConnectGranted = hasBluetoothConnectPermission(app),
+                    )
+                },
+                invokeAdapter = { enabled -> invokeAdapter(app, enabled) },
+                awaitRadio = { enabled, timeoutMillis, shouldAbort ->
+                    awaitRadio(app, enabled, timeoutMillis, shouldAbort)
+                },
+            )
             BluetoothSuspendLease(
                 journal = object : BluetoothRestoreJournal {
                     override fun pending(): Boolean = prefs.getBoolean(KEY_RESTORE_ENABLED, false)
@@ -35,11 +60,22 @@ object BydBluetoothSuspend {
                 },
                 readEnabled = { radioEnabled(app) },
                 requestEnabled = { enabled ->
-                    // A non-null shell reply is not evidence that the radio changed state.
-                    shell.run(app, if (enabled) "svc bluetooth enable" else "svc bluetooth disable")
+                    val shouldAbort: () -> Boolean = if (!enabled) {
+                        { created?.isSuspendCancelled() == true }
+                    } else {
+                        { false }
+                    }
+                    val result = radioSwitch.setEnabled(enabled, shouldAbort)
+                    if (enabled) lastRestoreResult = result else lastPauseResult = result
                 },
-                awaitEnabled = { enabled -> awaitRadio(app, enabled) },
-            ).also { lease = it }
+                awaitEnabled = { enabled ->
+                    val recorded = if (enabled) lastRestoreResult else lastPauseResult
+                    recorded?.changed == true || radioEnabled(app) == enabled
+                },
+            ).also {
+                created = it
+                lease = it
+            }
         }
     }
 
@@ -63,9 +99,15 @@ object BydBluetoothSuspend {
             log("car Bluetooth pause in ${TimeUnit.MILLISECONDS.toSeconds(delay)} s")
             pending = worker.schedule({
                 val radioBefore = state.radioEnabled()
+                lastPauseResult = null
                 val paused = state.suspend(ticket)
-                val outcome = BluetoothPauseOutcome.describe(paused, radioBefore, paused || state.isCurrent(ticket),
-                    shell.lastAccess?.name)
+                val outcome = BluetoothPauseOutcome.describe(
+                    paused = paused,
+                    radioBefore = radioBefore,
+                    stillCurrent = paused || state.isCurrent(ticket),
+                    adbAccess = shell.lastAccess?.name,
+                    result = lastPauseResult,
+                )
                 if (paused) Log.i(TAG, outcome) else Log.w(TAG, "$outcome; recovery retained if needed")
                 log(outcome)
             }, delay, TimeUnit.MILLISECONDS)
@@ -100,7 +142,10 @@ object BydBluetoothSuspend {
             val ticket = state.beforeHandshake()
             pending?.cancel(false)
             pending = null
-            worker.submit<Boolean> { state.restore(ticket) }
+            worker.submit<Boolean> {
+                lastRestoreResult = null
+                state.restore(ticket)
+            }
         }
         return runCatching {
             task.get(timeoutMillis.coerceAtLeast(1), TimeUnit.MILLISECONDS) && adapter?.isEnabled == true
@@ -115,17 +160,44 @@ object BydBluetoothSuspend {
 
     private fun restore(state: BluetoothSuspendLease, ticket: Long, log: (String) -> Unit = {}) {
         val wasPaused = state.isSuspended()
-        if (!state.restore(ticket)) {
-            Log.w(TAG, "Bluetooth recovery incomplete or superseded")
-            if (wasPaused) log("car Bluetooth recovery incomplete; DiPlay retries when it opens again")
+        lastRestoreResult = null
+        val restored = state.restore(ticket)
+        if (!restored) {
+            val line = BluetoothPauseOutcome.describeRestore(false, lastRestoreResult, shell.lastAccess?.name)
+            Log.w(TAG, "Bluetooth recovery incomplete or superseded: $line")
+            if (wasPaused) log(line)
         } else if (wasPaused) {
-            log("car Bluetooth back on")
+            val line = BluetoothPauseOutcome.describeRestore(true, lastRestoreResult, shell.lastAccess?.name)
+            Log.i(TAG, line)
+            log(line)
+        }
+    }
+
+    private fun hasBluetoothConnectPermission(context: Context): Boolean =
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) true
+        else context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+
+    private fun bluetoothAdapter(context: Context): BluetoothAdapter? = runCatching {
+        context.getSystemService(BluetoothManager::class.java)?.adapter
+            ?: @Suppress("DEPRECATION") BluetoothAdapter.getDefaultAdapter()
+    }.getOrNull()
+
+    @Suppress("DEPRECATION")
+    @SuppressLint("MissingPermission")
+    private fun invokeAdapter(context: Context, enabled: Boolean): BluetoothAdapterCall {
+        val adapter = bluetoothAdapter(context) ?: return BluetoothAdapterCall.UNAVAILABLE
+        return try {
+            val accepted = if (enabled) adapter.enable() else adapter.disable()
+            if (accepted) BluetoothAdapterCall.ACCEPTED else BluetoothAdapterCall.REJECTED
+        } catch (_: SecurityException) {
+            BluetoothAdapterCall.REJECTED
+        } catch (_: Throwable) {
+            BluetoothAdapterCall.UNAVAILABLE
         }
     }
 
     private fun radioEnabled(context: Context): Boolean? = runCatching {
-        val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter
-            ?: BluetoothAdapter.getDefaultAdapter() ?: return@runCatching null
+        val adapter = bluetoothAdapter(context) ?: return@runCatching null
         when (adapter.state) {
             BluetoothAdapter.STATE_ON -> true
             BluetoothAdapter.STATE_OFF -> false
@@ -133,10 +205,16 @@ object BydBluetoothSuspend {
         }
     }.getOrNull()
 
-    private fun awaitRadio(context: Context, enabled: Boolean): Boolean {
-        val deadline = SystemClock.elapsedRealtime() + STATE_TIMEOUT_MILLIS
+    private fun awaitRadio(
+        context: Context,
+        enabled: Boolean,
+        timeoutMillis: Long = STATE_TIMEOUT_MILLIS,
+        shouldAbort: () -> Boolean = { false },
+    ): Boolean {
+        val deadline = SystemClock.elapsedRealtime() + timeoutMillis.coerceAtLeast(0)
         while (SystemClock.elapsedRealtime() < deadline) {
             if (radioEnabled(context) == enabled) return true
+            if (shouldAbort()) return false
             SystemClock.sleep(100)
         }
         return radioEnabled(context) == enabled
