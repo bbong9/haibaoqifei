@@ -216,12 +216,27 @@ class ClusterMusicProgressTest {
             val song = CarPlayNowPlaying(title = "Song", artist = "Artist", album = "Album",
                 artworkTransferId = 7, durationMillis = 180_000, elapsedMillis = 30_000, playing = true)
             publish(song)
+            advance(1_000)
             publish(song.copy(artist = "First lyric"))
+            assertEquals(ClusterLyricState.Field.NONE, snapshot.lyrics.lyricField)
+            assertEquals(31_000L, snapshot.positionMillis(snapshot.elapsedAt + 1_000))
+
+            advance(1_000)
             publish(song.copy(artist = "Second lyric"))
             assertEquals(ClusterLyricState.Field.ARTIST, snapshot.lyrics.lyricField)
+            assertEquals(32_000L, snapshot.positionMillis(snapshot.elapsedAt + 2_000))
+
             advance(2_000)
             publish(song.copy(artist = "Third lyric"))
-            assertEquals(0L, snapshot.positionMillis(snapshot.elapsedAt))
+            assertEquals(ClusterLyricState.Field.ARTIST, snapshot.lyrics.lyricField)
+            assertEquals(34_000L, snapshot.positionMillis(snapshot.elapsedAt + 4_000))
+
+            publish(song.copy(artist = "Third lyric", playing = false))
+            val pausedPosition = snapshot.positionMillis(snapshot.elapsedAt)
+            assertEquals(34_000L, pausedPosition)
+            advance(3_000)
+            publish(song.copy(artist = "Fourth lyric", playing = false))
+            assertEquals(pausedPosition, snapshot.positionMillis(snapshot.elapsedAt + 5_000))
         } finally { stop() }
     }
 

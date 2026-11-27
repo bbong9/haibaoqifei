@@ -42,7 +42,9 @@ internal object ClusterMusicState {
     }
     private val main = Handler(Looper.getMainLooper())
     private val listeners = mutableSetOf<(Snapshot) -> Unit>()
-    private var state = Snapshot()
+    @Volatile private var state = Snapshot()
+
+    internal fun currentLyricField(): ClusterLyricState.Field = state.lyrics.lyricField
 
     fun publish(info: CarPlayNowPlaying, artwork: Bitmap?, sessionEnded: Boolean = false) {
         main.post {
@@ -54,10 +56,14 @@ internal object ClusterMusicState {
             val lyrics = state.lyrics.update(state.info, info, now)
             val retained = if (lyrics.active) artwork ?: state.artwork?.takeUnless { it.isRecycled } else null
             val newTrack = lyrics.trackRevision != state.lyrics.trackRevision
-            // A title can contain lyrics, so a title-only change does not restart playback progress.
+            // A title or artist field can carry lyrics, so same-track lyric changes do not restart playback progress.
             val sameDelimiterTrack = lyrics.delimiterMode && state.lyrics.active && !newTrack
+            val sameArtistLyricTrack = state.lyrics.active && !newTrack &&
+                lyrics.lyricField != ClusterLyricState.Field.TITLE &&
+                !state.info.title.isNullOrBlank() && state.info.title == info.title &&
+                !state.info.artist.isNullOrBlank() && !info.artist.isNullOrBlank()
             val playbackTrackChanged = state.info.album != info.album ||
-                (state.info.artist != info.artist && !sameDelimiterTrack) ||
+                (state.info.artist != info.artist && !sameDelimiterTrack && !sameArtistLyricTrack) ||
                 state.info.durationMillis != info.durationMillis || state.info.artworkTransferId != info.artworkTransferId ||
                 ((lyrics.delimiterMode || state.lyrics.delimiterMode) && state.info.sourceApp != info.sourceApp)
             val (elapsedPosition, elapsedAt) = state.withPlayback(info, playbackTrackChanged, now)

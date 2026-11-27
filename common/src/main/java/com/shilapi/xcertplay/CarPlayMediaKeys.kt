@@ -135,7 +135,9 @@ internal object CarPlayMediaKeys {
                 // Resolve retained state at delivery: a queued callback cannot roll a replay back.
                 val update = expected.nowPlayingSnapshot()
                 val previousArtwork = artwork
-                if (albumTrackChanged(nowPlaying, update)) {
+                val artistOnlyUpdate = isSameTrackArtistOnlyUpdate(nowPlaying, update) &&
+                    ClusterMusicState.currentLyricField() != ClusterLyricState.Field.TITLE
+                if (albumTrackChanged(nowPlaying, update) && !artistOnlyUpdate) {
                     val previousId = nowPlaying.artworkTransferId
                     if (previousId != null) {
                         ambientColorCache.remove(previousId)
@@ -459,6 +461,22 @@ internal object CarPlayMediaKeys {
         notUsed = ::notUsed,
         send = ::send,
     )
+
+    /**
+     * Some players write per-line lyrics into [CarPlayNowPlaying.artist] while keeping [CarPlayNowPlaying.title]
+     * stable. Treat such updates as the same track so ambient color cache and initial album recovery stay intact.
+     */
+    internal fun isSameTrackArtistOnlyUpdate(previous: CarPlayNowPlaying, next: CarPlayNowPlaying): Boolean {
+        if (previous.artist.isNullOrBlank() || next.artist.isNullOrBlank() || previous.artist == next.artist) return false
+        if (previous.title.isNullOrBlank() || previous.title != next.title) return false
+        if (previous.artworkTransferId != next.artworkTransferId) return false
+        fun changed(old: Any?, current: Any?) = old != null && old != current
+        if (changed(previous.sourceApp, next.sourceApp) || changed(previous.album, next.album) ||
+            changed(previous.durationMillis, next.durationMillis)) return false
+        val restartedFromMiddle = previous.elapsedMillis?.let { it > 15_000 } == true &&
+            next.elapsedMillis?.let { it < 3_000 } == true
+        return !restartedFromMiddle
+    }
 
     /** Whether [next] changes what the media session's metadata shows; position and play state do not. */
     internal fun metadataChanged(previous: CarPlayNowPlaying, next: CarPlayNowPlaying): Boolean =
