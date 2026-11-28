@@ -224,14 +224,17 @@ internal class ClusterMusicView(context: Context) : View(context) {
         val left = desiredLeft.coerceIn(0f, (width - cardWidth).coerceAtLeast(0f))
         val top = desiredTop.coerceIn(0f, (height - cardHeight).coerceAtLeast(0f))
         val card = RectF(left, top, left + cardWidth, top + cardHeight)
-        val artworkTop = top + (cardHeight - side) / 2f
+        val artworkTop = if (snapshot.hasProgress) top + pad else top + (cardHeight - side) / 2f
         val artwork = RectF(left + pad, artworkTop, left + pad + side, artworkTop + side)
         val progressRow = if (snapshot.hasProgress) {
-            val center = (artwork.bottom + card.bottom) / 2f
-            RectF(card.left + pad, center - cardHeight * .045f, card.right - pad, center + cardHeight * .045f)
+            val progressHeight = cardHeight * PROGRESS_HEIGHT
+            RectF(card.left + pad, card.bottom - pad - progressHeight, card.right - pad, card.bottom - pad)
         } else null
-        val text = RectF(artwork.right + cardHeight * TEXT_GAP, top + pad, card.right - pad,
-            if (progressRow != null) artwork.bottom else card.bottom - pad)
+        val text = if (progressRow != null) {
+            RectF(artwork.right + cardHeight * TEXT_GAP, artwork.top, card.right - pad, artwork.bottom)
+        } else {
+            RectF(artwork.right + cardHeight * TEXT_GAP, top + pad, card.right - pad, card.bottom - pad)
+        }
         val fit = when {
             left != desiredLeft || top != desiredTop -> ClusterCardDiagnostics.Fit.CLAMPED
             cardHeight < naturalHeight -> ClusterCardDiagnostics.Fit.SHRUNK
@@ -253,22 +256,23 @@ internal class ClusterMusicView(context: Context) : View(context) {
         val layout = cardLayout()
         if (layout.fit != diagnosticFit) reportDiagnostics(layout.fit)
         val palette = ClusterCardPalette.of(night)
-        val radius = layout.artwork.height() * .12f
+        val cardRadius = layout.card.height() * CARD_CORNER_FRACTION
+        val artworkRadius = layout.card.height() * ARTWORK_CORNER_FRACTION
         paint.style = Paint.Style.FILL
         paint.color = palette.background
         paint.alpha = (Color.alpha(palette.background) * fade).toInt()
-        canvas.drawRoundRect(layout.card, radius, radius, paint)
+        canvas.drawRoundRect(layout.card, cardRadius, cardRadius, paint)
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = maxOf(1f, layout.artwork.height() * .008f)
         paint.color = palette.border
         paint.alpha = (Color.alpha(palette.border) * fade).toInt()
-        canvas.drawRoundRect(layout.card, radius, radius, paint)
+        canvas.drawRoundRect(layout.card, cardRadius, cardRadius, paint)
         paint.style = Paint.Style.FILL
 
         val art = snapshot.artwork?.takeUnless { it.isRecycled }
         val oldArt = previousArtwork?.takeUnless { it.isRecycled }
         artworkPath.reset()
-        artworkPath.addRoundRect(layout.artwork, radius, radius, Path.Direction.CW)
+        artworkPath.addRoundRect(layout.artwork, artworkRadius, artworkRadius, Path.Direction.CW)
         val artClip = canvas.save()
         canvas.clipPath(artworkPath)
         paint.color = palette.coverPlaceholder
@@ -499,9 +503,13 @@ internal class ClusterMusicView(context: Context) : View(context) {
     companion object {
         private const val CARD_ASPECT = 1.7f
         private const val CARD_HEIGHT_FRACTION = .388f
-        private const val CARD_PADDING = .035f
-        private const val ARTWORK_FRACTION = .72f
-        private const val TEXT_GAP = .05f
+        internal const val CARD_PADDING = .070f
+        internal const val ARTWORK_FRACTION = .730f
+        internal const val TEXT_GAP = .055f
+        internal const val PROGRESS_GAP = .055f
+        internal const val PROGRESS_HEIGHT = .075f
+        internal const val CARD_CORNER_FRACTION = .090f
+        internal const val ARTWORK_CORNER_FRACTION = .052f
 
         // Speedometer also uses this selector, so retain it independently of the card border.
         internal fun coverFrameColor(artwork: Bitmap?): Int {

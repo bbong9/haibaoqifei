@@ -577,7 +577,7 @@ class ClusterCardDesignTest {
                     val layout = view.cardLayout()
                     val label = "${width}x$height size=$percent lyrics=$lyrics layout=$layout"
                     assertEquals(label, 1.7f, layout.card.width() / layout.card.height(), .01f)
-                    assertEquals(label, layout.card.height() * .72f, layout.artwork.width(), .01f)
+                    assertEquals(label, layout.card.height() * .730f, layout.artwork.width(), .01f)
                     assertEquals(label, layout.artwork.width(), layout.artwork.height(), .01f)
                     assertTrue(label, layout.card.left >= 0f && layout.card.top >= 0f &&
                         layout.card.right <= width + .01f && layout.card.bottom <= height + .01f)
@@ -602,11 +602,11 @@ class ClusterCardDesignTest {
         assertEquals(476f, layout.card.width(), 2f)
         assertEquals(279f, layout.card.height(), 2f)
         assertEquals(1.7f, layout.card.width() / layout.card.height(), .01f)
-        assertEquals(layout.card.height() * .72f, layout.artwork.width(), .01f)
+        assertEquals(layout.card.height() * .730f, layout.artwork.width(), .01f)
         assertEquals(layout.artwork.width(), layout.artwork.height(), .01f)
         assertEquals(layout.card.centerY(), layout.artwork.centerY(), .01f)
-        assertEquals(layout.card.height() * .035f, layout.artwork.left - layout.card.left, .01f)
-        assertEquals(layout.card.height() * .05f, layout.text.left - layout.artwork.right, .01f)
+        assertEquals(layout.card.height() * .070f, layout.artwork.left - layout.card.left, .01f)
+        assertEquals(layout.card.height() * .055f, layout.text.left - layout.artwork.right, .01f)
         assertTrue(layout.text.left > layout.artwork.right)
     }
 
