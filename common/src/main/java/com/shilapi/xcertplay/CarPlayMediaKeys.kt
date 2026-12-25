@@ -66,6 +66,8 @@ internal object CarPlayMediaKeys {
     private var appContext: Context? = null
     private var mediaAudioActive = false
     private var nowPlaying = CarPlayNowPlaying()
+    @Volatile private var nowPlayingActive = false
+    private val progressAnomalyTracker = NowPlayingProgressAnomalyTracker()
     @Volatile var diagnosticPlaybackListener: ((Boolean?) -> Unit)? = null
     private var elapsedUpdatedAt = 0L
     private var artwork: Bitmap? = null
@@ -107,6 +109,9 @@ internal object CarPlayMediaKeys {
         releaseLocked(sessionEnded = true)
     }
 
+    /** Diagnostic-only check for whether iPhone NowPlaying currently reports active playback. */
+    internal fun isNowPlayingActive(): Boolean = nowPlayingActive
+
     /** Called when CarPlay music starts or stops; may run on any thread. */
     fun onMediaAudioChanged(active: Boolean) {
         mainHandler.post { synchronized(this) { updateLocked(active) } }
@@ -115,7 +120,10 @@ internal object CarPlayMediaKeys {
     /** The iPhone started or stopped playing; may run on any thread. */
     private fun onIphonePlaying(expected: CarPlayController, playing: Boolean) {
         synchronized(this) {
-            if (controller === expected) runCatching { diagnosticPlaybackListener?.invoke(playing) }
+            if (controller === expected) {
+                nowPlayingActive = playing
+                runCatching { diagnosticPlaybackListener?.invoke(playing) }
+            }
         }
         if (playing) mainHandler.post {
             synchronized(this) {
@@ -137,7 +145,8 @@ internal object CarPlayMediaKeys {
                 val previousArtwork = artwork
                 val artistOnlyUpdate = isSameTrackArtistOnlyUpdate(nowPlaying, update) &&
                     ClusterMusicState.currentLyricField() != ClusterLyricState.Field.TITLE
-                if (albumTrackChanged(nowPlaying, update) && !artistOnlyUpdate) {
+                val trackChanged = albumTrackChanged(nowPlaying, update) && !artistOnlyUpdate
+                if (trackChanged) {
                     val previousId = nowPlaying.artworkTransferId
                     if (previousId != null) {
                         ambientColorCache.remove(previousId)
@@ -154,8 +163,17 @@ internal object CarPlayMediaKeys {
                 }
                 val playbackChanged = nowPlaying.elapsedMillis != update.elapsedMillis || nowPlaying.playing != update.playing
                 if (nowPlaying.elapsedMillis != update.elapsedMillis) elapsedUpdatedAt = SystemClock.elapsedRealtime()
+                progressAnomalyTracker.onUpdate(
+                    update,
+                    trackChanged,
+                    SystemClock.elapsedRealtime(),
+                    detect = countUpdate,
+                )?.let { line ->
+                    appContext?.let { AudioPlaybackAnomalyStore.recordAndLog(it, line) }
+                }
                 val metadataChanged = metadataChanged(nowPlaying, update) || artwork !== previousArtwork
                 nowPlaying = update
+                nowPlayingActive = update.playing
                 if (metadataChanged || playbackChanged) ClusterMusicState.publish(update, artwork)
                 updateInitialAlbumRecovery(expected)
                 // The iPhone repeats NowPlayingUpdate about twice a second for the position alone.
@@ -399,6 +417,8 @@ internal object CarPlayMediaKeys {
         session = null
         mediaAudioActive = false
         nowPlaying = CarPlayNowPlaying()
+        nowPlayingActive = false
+        progressAnomalyTracker.reset()
         artwork = null
         artworkCache.clear()
         ClusterMusicState.publish(CarPlayNowPlaying(), null, sessionEnded = sessionEnded)

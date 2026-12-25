@@ -134,6 +134,8 @@ import java.util.ArrayDeque
 import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
@@ -147,7 +149,8 @@ import kotlin.math.roundToInt
 open class CarPlayHostActivity : ComponentActivity() {
     private data class SettingsBaseline(
         val safeAreaRects: MutableMap<DisplaySize, SafeAreaRect?>,
-        val customIconBytes: ByteArray?,
+        // Touched only on [iconExecutor].
+        val customIcon: CustomAirPlayIconRollback,
         // Statuses wait while the menu is open, so the line it showed before is still the session's.
         val hotspotStatus: HotspotStatus,
     )
@@ -294,6 +297,8 @@ open class CarPlayHostActivity : ComponentActivity() {
                     )
                 }
                 locationReportingSwitch?.isChecked = false
+                // Written past the menu, also while it is closed: the next opening builds it again.
+                settingsMenuShows = null
                 val approximateOnly =
                     grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
                 appendLog(
@@ -422,6 +427,11 @@ open class CarPlayHostActivity : ComponentActivity() {
     private var settingsMenu: View? = null
     private var settingsMenuCategoryKey = "connection"
     private var settingsMenuContentScroll: ScrollView? = null
+    // The [settingsMenuState] the built menu's controls show, or null once they may show something else.
+    // Values, not a hash: a collision would show a discarded edit. It holds the fields' own strings.
+    private var settingsMenuShows: List<Any?>? = null
+    // The [settingsMenuSurroundings] it was built in. No control changes them, so only a new menu follows them.
+    private var settingsMenuBuiltIn: List<Any?>? = null
     private var mfiTargetGroup: RadioGroup? = null
     private var mfiI2cFields: View? = null
     private var mfiRemoteFields: View? = null
@@ -530,6 +540,8 @@ open class CarPlayHostActivity : ComponentActivity() {
         }
     }
     private var activeDisplaySize: DisplaySize? = null
+    /** The full-screen window DiPlay last had in front, for a start while it is covered (see [startWindow]). */
+    private var frontWindow: CarPlayFrontWindow? = null
     private var pendingDisplaySize: DisplaySize? = null
     private var sessionDisplay: CarPlaySessionDisplay? = null
     private var touchOutsideContent = false
@@ -809,6 +821,12 @@ open class CarPlayHostActivity : ComponentActivity() {
     }
     private val teardownExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val airPlayCommandExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    // Reads, writes and decodes the custom car-button icon in order, away from the touch path.
+    private val iconExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private var iconPreviewGeneration = 0
+    // Main thread. Set once the menu replaces or removes the icon; see [awaitMenuIconChange].
+    private var menuChangedIcon = false
+    internal var iconIoWaitMillis = ICON_IO_EXIT_WAIT_MILLIS
     private val logLines = ArrayDeque<LogEntry>()
     private val expireOldLogLines = Runnable { refreshLogView(System.currentTimeMillis()) }
     private val refreshTurnOverlay = object : Runnable {
@@ -1358,9 +1376,11 @@ open class CarPlayHostActivity : ComponentActivity() {
         }
         wirelessPermissionsReady = !wirelessEnabled || hasRequiredWirelessPermissions()
         showMissingWirelessPermission()
-        advancedAudioChannelMapping =
-            advancedAudioChannelMappingSupported &&
-                AirPlayPersistence.loadAdvancedAudioChannelMapping(this)
+        if (!menuOpen) {
+            advancedAudioChannelMapping =
+                advancedAudioChannelMappingSupported &&
+                    AirPlayPersistence.loadAdvancedAudioChannelMapping(this)
+        }
         val followClusterUsage = DiLink51ClusterLayout.automatic(this) ||
             AirPlayPersistence.loadClusterSmallWindowMode(this) == CLUSTER_SMALL_WINDOW_AUTO
         if (followClusterUsage && clusterMonitor == null) {
@@ -2083,6 +2103,8 @@ open class CarPlayHostActivity : ComponentActivity() {
         runCatching { unregisterReceiver(bluetoothConnectedReceiver) }
         runCatching { unregisterReceiver(wifiP2pOnReceiver) }
         mainHandler.removeCallbacks(hideTemporarySystemBars)
+        // Queued icon work still finishes, so a discarded icon edit is not lost.
+        iconExecutor.shutdown()
         dropHeldTouch()
         discardLastPicture()
         if (pictureCopyThreadStarted) pictureCopyThread.quitSafely()
@@ -3039,6 +3061,9 @@ open class CarPlayHostActivity : ComponentActivity() {
             setBackgroundColor(SWIPE_SCRIM_COLOR)
             isClickable = true
             layoutDirection = resources.configuration.layoutDirection
+            // The controls show the settings, never saved view state: when Android restores this screen in
+            // a new process, its radio buttons have the same ids again and would take back a discarded choice.
+            isSaveFromParentEnabled = false
         }
         val panel = FrameLayout(this).apply {
             background = swipeMenuChrome()
@@ -3640,7 +3665,37 @@ open class CarPlayHostActivity : ComponentActivity() {
         this.hotspotStatusView = hotspotStatusView
         updateHotspotStatusBlock()
         updateResolutionMenu()
+        settingsMenuShows = settingsMenuState()
+        settingsMenuBuiltIn = settingsMenuSurroundings()
         return overlay
+    }
+
+    /**
+     * Everything the menu's own controls change. While it equals [settingsMenuShows], and
+     * [settingsMenuSurroundings] is still what the menu was built in, the built menu already shows it all.
+     */
+    private fun settingsMenuState(): List<Any?> = menuSettingsValues() + listOf(
+        hideBydCallPopup, settingsMenuCategoryKey,
+    )
+
+    /**
+     * What else [buildSettingsMenu] reads. The session, the car or Android can change it, also while the
+     * menu is open, and a menu built before does not show that.
+     */
+    private fun settingsMenuSurroundings(): List<Any?> = listOf(
+        sidePanelShown, sessionDisplay?.viewAreas?.sidePanel() != null,
+        advancedAudioChannelMappingSupported, appNight,
+        resources.configuration.densityDpi, resources.configuration.fontScale,
+        resources.configuration.locales.toLanguageTags(), resources.configuration.layoutDirection,
+    )
+
+    /** Brings a reused menu's status lines, icon and messages up to date, as a new menu would show them. */
+    private fun refreshReusedSettingsMenu() {
+        updateMfiTargetFields()
+        updateManualHotspotFields()
+        manualHotspotErrorView?.visibility = View.GONE
+        updateHotspotStatusBlock()
+        updateAirPlayIconPreview()
     }
 
     private fun persistMenuSettings() {
@@ -3706,8 +3761,10 @@ open class CarPlayHostActivity : ComponentActivity() {
         message.post { message.requestRectangleOnScreen(Rect(0, 0, message.width, message.height), true) }
     }
 
+    private fun menuSettingsSignature(): Int = menuSettingsValues().joinToString("|").hashCode()
+
     /** Mirrors [persistMenuSettings]: a field staged there belongs here too. */
-    private fun menuSettingsSignature(): Int = listOf(
+    private fun menuSettingsValues(): List<Any?> = listOf(
         gestureFingerCount, wirelessEnabled, mfiTarget, mfiI2cPath, remoteMfiServer, remoteMfiToken,
         wirelessHotspotMode, existingWifiSsid, existingWifiPassphrase, existingWifiInterface,
         manualHotspotSsid,
@@ -3717,23 +3774,51 @@ open class CarPlayHostActivity : ComponentActivity() {
         hevcSoftwareDecoderEnabled, manufacturer, model, oemLabel, debugLogsEnabled, rightHandDrive,
         carPlayDock, hideTopBar, hideBottomBar, temporarySystemBarsEnabled,
         safeAreaDrawOutside, mainDisplayDisableSafeArea, blackCornerRadiusDp,
-    ).joinToString("|").hashCode()
+    )
 
     private fun captureSettingsBaseline(): SettingsBaseline {
         val safeAreaSize = currentActivitySize()
-        val customIconBytes = try {
-            AirPlayPersistence.loadCustomAirPlayIconFile(this)?.readBytes()
-        } catch (error: Exception) {
-            Log.w(TAG, "Could not read the current AirPlay icon for settings rollback", error)
-            null
-        }
+        val customIcon = CustomAirPlayIconRollback(this)
+        runIconIo(customIcon::capture)
         return SettingsBaseline(
             safeAreaRects = mutableMapOf<DisplaySize, SafeAreaRect?>().apply {
                 safeAreaSize?.let { put(it, AirPlayPersistence.loadSafeAreaRect(this@CarPlayHostActivity, it.width, it.height)) }
             },
-            customIconBytes = customIconBytes,
+            customIcon = customIcon,
             hotspotStatus = hotspotStatus,
         )
+    }
+
+    private fun runIconIo(task: () -> Unit) {
+        try {
+            iconExecutor.execute(task)
+        } catch (_: RejectedExecutionException) {
+            // The activity is gone; nothing shows or keeps this icon work any more.
+        }
+    }
+
+    /** Keeps the icon the menu opened with before the menu replaces or removes it. */
+    private fun retainSettingsBaselineIcon() {
+        val customIcon = settingsBaseline?.customIcon ?: return
+        menuChangedIcon = true
+        runIconIo(customIcon::retainOriginal)
+    }
+
+    /**
+     * A session can start in the same turn that closes the menu, while [iconExecutor] is still removing
+     * the icon or putting a discarded one back. Reading the file then would send the discarded icon to
+     * the iPhone, or find it half written and delete it as broken. So the first session after the menu
+     * changed the icon waits for the queued icon work.
+     */
+    private fun awaitMenuIconChange() {
+        if (!menuChangedIcon) return
+        menuChangedIcon = false
+        try {
+            iconExecutor.submit(Runnable {}).get(iconIoWaitMillis, TimeUnit.MILLISECONDS)
+        } catch (error: Exception) {
+            // Shut down, or storage slower than the wait: the session reads the icon as it is now.
+            Log.w(TAG, "Icon work still queued as the session reads the car-button icon", error)
+        }
     }
 
     private fun restoreSettingsBaseline() {
@@ -3757,13 +3842,7 @@ open class CarPlayHostActivity : ComponentActivity() {
                 commit = true,
             )
         }
-        try {
-            baseline.customIconBytes?.let { bytes ->
-                AirPlayPersistence.saveCustomAirPlayIcon(this, bytes)
-            } ?: AirPlayPersistence.clearCustomAirPlayIcon(this)
-        } catch (error: Exception) {
-            Log.w(TAG, "Could not restore the previous AirPlay icon", error)
-        }
+        runIconIo { baseline.customIcon.restore() }
         settingsBaseline = null
         locationPermissionAvailable = hasFineLocationPermission()
         hotspotStatus = baseline.hotspotStatus
@@ -4138,7 +4217,7 @@ open class CarPlayHostActivity : ComponentActivity() {
         }
         row.addView(
             preview,
-            LinearLayout.LayoutParams(dp(72), dp(72)),
+            LinearLayout.LayoutParams(dp(ICON_PREVIEW_DP), dp(ICON_PREVIEW_DP)),
         )
         val actions = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -4149,6 +4228,7 @@ open class CarPlayHostActivity : ComponentActivity() {
                 style(DiPlayButtonKind.SECONDARY, overlayPalette, overlay = true)
                 setOnClickListener {
                     externalActivityInProgress = true
+                    retainSettingsBaselineIcon()
                     launchCarButtonImagePicker(
                         openDocument = { imageDocumentPicker.launch(arrayOf("image/*")) },
                         getContent = { imagePicker.launch("image/*") },
@@ -4172,7 +4252,8 @@ open class CarPlayHostActivity : ComponentActivity() {
                 text = getString(R.string.default_icon)
                 style(DiPlayButtonKind.SECONDARY, overlayPalette, overlay = true)
                 setOnClickListener {
-                    AirPlayPersistence.clearCustomAirPlayIcon(this@CarPlayHostActivity)
+                    retainSettingsBaselineIcon()
+                    runIconIo { AirPlayPersistence.clearCustomAirPlayIcon(this@CarPlayHostActivity) }
                     updateAirPlayIconPreview()
                 }
             },
@@ -5242,6 +5323,7 @@ open class CarPlayHostActivity : ComponentActivity() {
     }
 
     private fun loadAirPlayIcon(): AirPlayIcon {
+        awaitMenuIconChange()
         val customBytes = try {
             AirPlayPersistence.loadCustomAirPlayIconFile(this)?.readBytes()
         } catch (_: Exception) {
@@ -5265,20 +5347,45 @@ open class CarPlayHostActivity : ComponentActivity() {
         // Shown in CarPlay's app list as the "back to the car" button.
         resources.openRawResource(R.raw.ic_car_home).use { it.readBytes() }
 
+    /** Decodes the icon on [iconExecutor] at about the preview's size and shows it when ready. */
     private fun updateAirPlayIconPreview() {
         val preview = iconPreviewView ?: return
-        val custom = AirPlayPersistence.loadCustomAirPlayIconFile(this)
-        var customBitmap: Bitmap? = null
-        if (custom != null) {
-            customBitmap = BitmapFactory.decodeFile(custom.absolutePath)
-            if (customBitmap == null) {
-                AirPlayPersistence.clearCustomAirPlayIcon(this)
+        val generation = ++iconPreviewGeneration
+        val targetPixels = dp(ICON_PREVIEW_DP)
+        val customIcon = settingsBaseline?.customIcon
+        runIconIo {
+            var customBitmap: Bitmap? = null
+            val custom = AirPlayPersistence.loadCustomAirPlayIconFile(this)
+            if (custom != null) {
+                customBitmap = decodeIconPreview(targetPixels) { options ->
+                    BitmapFactory.decodeFile(custom.absolutePath, options)
+                }
+                if (customBitmap == null) {
+                    customIcon?.retainOriginal()
+                    AirPlayPersistence.clearCustomAirPlayIcon(this)
+                }
+            }
+            // A raw resource, so decode the stream: decodeResource would scale it up to the screen density.
+            val bitmap = customBitmap ?: decodeIconPreview(targetPixels) { options ->
+                resources.openRawResource(R.raw.placeholder_icon).use { BitmapFactory.decodeStream(it, null, options) }
+            }
+            val isCustom = customBitmap != null
+            mainHandler.post {
+                if (isDestroyed || generation != iconPreviewGeneration || iconPreviewView !== preview) return@post
+                preview.setImageBitmap(bitmap)
+                iconStatusView?.text =
+                    if (isCustom) getString(R.string.custom_1_1_icon) else getString(R.string.default_placeholder_icon)
             }
         }
-        val bitmap = customBitmap ?: BitmapFactory.decodeResource(resources, R.raw.placeholder_icon)
-        preview.setImageBitmap(bitmap)
-        iconStatusView?.text =
-            if (customBitmap != null) getString(R.string.custom_1_1_icon) else getString(R.string.default_placeholder_icon)
+    }
+
+    private fun decodeIconPreview(targetPixels: Int, decode: (BitmapFactory.Options) -> Bitmap?): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        decode(bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        return decode(BitmapFactory.Options().apply {
+            inSampleSize = AirPlayIconSizing.previewSampleSize(bounds.outWidth, bounds.outHeight, targetPixels)
+        })
     }
 
     private fun currentActivitySize(): DisplaySize? {
@@ -5426,6 +5533,9 @@ open class CarPlayHostActivity : ComponentActivity() {
                 if (message.startsWith("Microphone: ")) {
                     AsyncDiagnosticLog.append(diagnosticLog, message)
                 } else {
+                    if (message.startsWith(AudioPlaybackAnomalyStore.PREFIX)) {
+                        runCatching { AudioPlaybackAnomalyStore.record(applicationContext, message) }
+                    }
                     diagnosticLog?.append(formattedLogLine(message, System.currentTimeMillis()))
                 }
             },
@@ -5441,6 +5551,7 @@ open class CarPlayHostActivity : ComponentActivity() {
             mtkDecoderTuningEnabled = AirPlayPersistence.loadMtkDecoderTuning(this),
             navigationPromptAudioFocus = AirPlayPersistence.loadNavigationPromptAudioFocus(this),
             mediaFocusExternallyOwned = audioFocusEnabled && !AirPlayPersistence.loadDisableMediaKeyAudioFocus(this),
+            isMediaPlaying = CarPlayMediaKeys::isNowPlayingActive,
         )
     }
 
@@ -5953,6 +6064,9 @@ open class CarPlayHostActivity : ComponentActivity() {
         return Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInMultiWindowMode
     }
 
+    private fun isSecondaryDisplay(): Boolean =
+        (videoView?.display?.displayId ?: android.view.Display.DEFAULT_DISPLAY) != android.view.Display.DEFAULT_DISPLAY
+
 
     private fun statusBarShown(): Boolean? =
         ViewCompat.getRootWindowInsets(window.decorView)?.isVisible(WindowInsetsCompat.Type.statusBars())
@@ -5969,6 +6083,7 @@ open class CarPlayHostActivity : ComponentActivity() {
         }
         val previous = activeDisplaySize
         activeDisplaySize = size
+        noteFrontWindow(size)
         recordDetectedMaximum(size)
         updateResolutionMenu()
         if (previous == null) {
@@ -6047,6 +6162,7 @@ open class CarPlayHostActivity : ComponentActivity() {
         // The same whole-screen area without a turn (a camera window, say) keeps the usual handling.
         if (!turned && target == areas.current && areas.kindOf(target) == CarPlayViewAreas.Kind.FULL_SCREEN) return false
         activeDisplaySize = size
+        noteFrontWindow(size)
         sessionDisplay = display.copy(rotation = displayRotation())
         val sent = if (target == areas.current) true else controller?.showViewArea(target) == true
         if (sent) areas.use(target)
@@ -6175,7 +6291,31 @@ open class CarPlayHostActivity : ComponentActivity() {
         ) {
             return
         }
-        startCarPlay(size)
+        startCarPlay(startWindow(size))
+    }
+
+    /** Remembers [size] as DiPlay's full-screen window when DiPlay is in front on the main display. */
+    private fun noteFrontWindow(size: DisplaySize) {
+        if (!hostAppearanceResumed || temporarySystemBarsVisible || isMultiWindowActive() || isSecondaryDisplay()) return
+        frontWindow = CarPlayFrontWindow(size.width, size.height, displayRotation(), hideTopBar, hideBottomBar)
+    }
+
+    /**
+     * The window a new session starts in. Covered by another app or off screen, DiPlay's full-screen window
+     * shrinks as the system bars come back for the app in front (DiLink 2.0: 1920x1080 -> 1920x952). A start
+     * then, a wireless reconnect for example, takes the window DiPlay last had in front instead, or the
+     * driver's return reconnects once more only to grow the canvas (#1219). In front, in multi-window or in a
+     * launcher's window on another display, the window is used as it is, and nothing waits.
+     */
+    private fun startWindow(size: DisplaySize): DisplaySize {
+        if (hostAppearanceResumed || isMultiWindowActive() || isSecondaryDisplay()) return size
+        val front = frontWindow ?: return size
+        if (!front.replaces(size.width, size.height, displayRotation(), hideTopBar, hideBottomBar)) return size
+        val message = "DiPlay is not in front; starting at its full window ${front.width}x${front.height}, " +
+            "not the covered ${size.width}x${size.height}"
+        appendLog(message)
+        Log.i(TAG, message)
+        return DisplaySize(front.width, front.height)
     }
 
     private fun reconnectAfterLoss(
@@ -6415,8 +6555,13 @@ open class CarPlayHostActivity : ComponentActivity() {
         settingsBaseline = captureSettingsBaseline()
         menuSettingsSignature = menuSettingsSignature()
         menuWirelessNetworkSignature = wirelessNetworkSignature()
-        // Rebuild controls from saved values so a cancelled edit cannot reappear on reopening.
+        // Rebuild controls from saved values only when they may show something else, so a cancelled edit
+        // cannot reappear. Building every control froze a Nexus 7 for most of a second on each opening.
         settingsMenu?.let { previous ->
+            if (settingsMenuShows == settingsMenuState() && settingsMenuBuiltIn == settingsMenuSurroundings()) {
+                refreshReusedSettingsMenu()
+                return@let
+            }
             val parent = previous.parent as ViewGroup
             val index = parent.indexOfChild(previous)
             parent.removeView(previous)
@@ -6477,13 +6622,18 @@ open class CarPlayHostActivity : ComponentActivity() {
             return
         }
         persistMenuSettings()
+        settingsMenuShows = settingsMenuState()
         settingsBaseline = null
         finishSettingsMenu("Settings saved", reconnect = true)
     }
 
     private fun cancelSettingsEdits() {
         if (!menuOpen) return
+        // Each control writes its field, so these are what the controls show until the restore below.
+        val shown = settingsMenuState()
         restoreSettingsBaseline()
+        // A discarded edit is still on its control: the next opening builds the menu again.
+        settingsMenuShows = shown.takeIf { it == settingsMenuState() }
         finishSettingsMenu("Settings changes discarded", reconnect = false)
     }
 
@@ -6595,7 +6745,12 @@ open class CarPlayHostActivity : ComponentActivity() {
             applicationContext.stopService(Intent(applicationContext, DiPlaySessionService::class.java))
             teardownExecutor.shutdown()
             mainHandler.post { completion() }
-            if (terminateProcess) Process.killProcess(Process.myPid())
+            if (terminateProcess) {
+                // Let a discarded icon edit reach the disk before the process ends.
+                iconExecutor.shutdown()
+                runCatching { iconExecutor.awaitTermination(ICON_IO_EXIT_WAIT_MILLIS, TimeUnit.MILLISECONDS) }
+                Process.killProcess(Process.myPid())
+            }
         }
     }
 
@@ -7193,6 +7348,8 @@ open class CarPlayHostActivity : ComponentActivity() {
         /** How long the side panel tab's pill (and the panel's grip) shows when it appears or is tapped. */
         const val SIDE_PANEL_TAB_HINT_MILLIS = 10_000L
         const val TAG = "xcertplay-usb"
+        const val ICON_PREVIEW_DP = 72
+        const val ICON_IO_EXIT_WAIT_MILLIS = 2_000L
         const val SCREEN_TYPE_MAIN = 110
         const val SCREEN_TYPE_ALT = 111
         // On the teardown thread: bounded sequencing wait. Release notification retains ownership beyond
@@ -7263,6 +7420,26 @@ internal data class CarPlaySessionDisplay(
     /** Whether the status bar was on screen when the session started, or null when unknown. */
     val statusBarShown: Boolean? = null,
 )
+
+/** DiPlay's full-screen window on the main display as it was last in front, with the screen turn and bars then. */
+internal data class CarPlayFrontWindow(
+    val width: Int,
+    val height: Int,
+    val rotation: Int,
+    val hideTopBar: Boolean,
+    val hideBottomBar: Boolean,
+) {
+    /**
+     * Whether a session that starts while DiPlay is not in front should use this window rather than the
+     * [width]x[height] one it has now: the screen has not turned and the saved bars are the same, so the
+     * smaller window is only the system bars shown for the app in front (#1219). A window that grew, or a
+     * turned screen, keeps its own size.
+     */
+    fun replaces(width: Int, height: Int, rotation: Int, hideTopBar: Boolean, hideBottomBar: Boolean): Boolean =
+        width > 0 && height > 0 && rotation == this.rotation &&
+            hideTopBar == this.hideTopBar && hideBottomBar == this.hideBottomBar &&
+            width <= this.width && height <= this.height && (width < this.width || height < this.height)
+}
 
 /**
  * The driver keeps the status bar, and another window (the head unit's reversing camera) hid it: the window

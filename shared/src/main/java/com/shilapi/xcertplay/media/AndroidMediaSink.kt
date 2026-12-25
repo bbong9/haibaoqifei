@@ -259,6 +259,8 @@ class AndroidMediaSink(
     navigationPromptAudioFocus: Boolean = false,
     /** True when the media-key session already owns USAGE_MEDIA / AUDIOFOCUS_GAIN for this process. */
     mediaFocusExternallyOwned: Boolean = false,
+    /** Diagnostic-only check for whether NowPlaying currently reports active playback. */
+    private val isMediaPlaying: () -> Boolean = { false },
 ) : MediaSink {
     // Each downlink publishes its own reference; a mic must match that stream and sample rate.
     private val callEchoReferences = ConcurrentHashMap<AudioStreamId, EchoReference>()
@@ -799,6 +801,7 @@ class AndroidMediaSink(
             echoReference = echoReference,
             voiceFilter = callVoiceFilter && format.audioType == TELEPHONY_AUDIO_TYPE,
         ).also {
+            it.isMediaPlaying = isMediaPlaying
             it.setNavigationAttenuationDb(navigationAttenuationDb)
             if (format.audioType == TELEPHONY_AUDIO_TYPE) it.onRoutedToEarpiece = { moveCallToLoudspeaker(id) }
             audioRenderers[id] = it
@@ -1834,7 +1837,12 @@ private class AudioRenderer(
     private val echoReference: EchoReference? = null,
     voiceFilter: Boolean = false,
 ) : Closeable {
-    private data class AudioPacket(val rtp: ByteArray, val sample: Int, val arrivedNs: Long)
+    private data class AudioPacket(val rtp: ByteArray, val sample: Int, val arrivedNs: Long) {
+        var gapMs = 0L
+        /** Packets Wi-Fi lost right before this one, by sequence number. */
+        var lostBefore = 0
+    }
+    @Volatile var isMediaPlaying: () -> Boolean = { false }
 
     private val pcmChannels = if (format.channels >= 2) 2 else 1
     private val voiceFilter = if (voiceFilter && format.sampleRate > 0) VoiceFilter(format.sampleRate, pcmChannels) else null
@@ -1848,6 +1856,11 @@ private class AudioRenderer(
     private val mediaLagGuard = if (format.audioType == "media") MediaPacketLagGuard(format.rtpClockRate) else null
     @Volatile private var newestRtpSample = 0
     private var lagRecoveryReports = 0
+    private val lostMusicFill = if (format.audioType == "media") LostMusicFill(format.sampleRate) else null
+    private val sequenceGap = if (lostMusicFill != null) RtpSequenceGap() else null
+    private var underrunsAfterLastWrite = 0
+    private var silence = ByteArray(0)
+    private var lostFramesFilled = 0L
     @Volatile private var running = true
     @Volatile private var started = false
     private var codec: MediaCodec? = null
@@ -1904,6 +1917,7 @@ private class AudioRenderer(
     private var rebufferPauseReportCount = 0
     private var rebufferRecoverReportCount = 0
     private var queueFullReportCount = 0
+    private val silenceTracker = if (format.audioType == "media") MediaSilenceTracker() else null
     private var diagnosticStage = "starting"
     private var lastDecoderOutputMetadata: String? = null
     private var decoderOutputReports = 0
@@ -1917,10 +1931,14 @@ private class AudioRenderer(
 
     fun submit(rtp: ByteArray, sample: Int) {
         val now = System.nanoTime()
+        var gapMs = 0L
         if (started) {
             packetsReceived.incrementAndGet()
             val previous = lastArrivalNs.getAndSet(now)
-            if (previous != 0L) maxArrivalGapMs.accumulateAndGet((now - previous) / 1_000_000L, ::maxOf)
+            if (previous != 0L) {
+                gapMs = (now - previous) / 1_000_000L
+                maxArrivalGapMs.accumulateAndGet(gapMs, ::maxOf)
+            }
             newestRtpSample = sample
             // Hold short Wi-Fi bursts intact. If compressed audio remains >1.5s behind for
             // another 1.5s, skip only stale undecoded packets to catch up to the live song.
@@ -1935,7 +1953,10 @@ private class AudioRenderer(
                 }
             }
         }
-        if (!started || !queue.offer(AudioPacket(rtp, sample, now))) {
+        if (!started || !queue.offer(AudioPacket(rtp, sample, now).apply {
+            this.gapMs = gapMs
+            lostBefore = sequenceGap?.lostBefore(rtp) ?: 0
+        })) {
             if (started) {
                 packetsDropped.incrementAndGet()
                 packetsDroppedTotal.incrementAndGet()
@@ -1984,6 +2005,19 @@ private class AudioRenderer(
                 codec?.let(::drainCodec)
                 diagnosticStage = "buffer-maintenance"
                 maintainPlaybackBuffer()
+                if (silenceTracker != null && playbackStarted) {
+                    val currentTrack = track
+                    if (currentTrack != null) {
+                        silenceTracker.onTick(
+                            System.nanoTime(),
+                            isMediaPlaying(),
+                            packetsDroppedTotal.get() + inputDropped,
+                            currentTrack.underrunCount,
+                            currentTrack.playbackHeadPosition.toLong() and 0xffff_ffffL,
+                            lastArrivalNs.get(),
+                        )?.let(::reportAudioAnomaly)
+                    }
+                }
                 diagnosticStage = "stats"
                 logStatsIfDue()
             }
@@ -1999,6 +2033,18 @@ private class AudioRenderer(
             if (running) reportFailure(error)
             throw error
         } finally {
+            runCatching {
+                if (silenceTracker != null && playbackStarted) {
+                    val currentTrack = track
+                    silenceTracker.onStop(
+                        System.nanoTime(),
+                        packetsDroppedTotal.get() + inputDropped,
+                        currentTrack?.underrunCount ?: statsLastUnderruns,
+                        currentTrack?.playbackHeadPosition?.toLong()?.and(0xffff_ffffL) ?: -1L,
+                        lastArrivalNs.get(),
+                    )?.let(::reportAudioAnomaly)
+                }
+            }
             runCatching { logStatsIfDue(force = true) }
             release()
         }
@@ -2311,8 +2357,10 @@ private class AudioRenderer(
         if (queue.isEmpty()) {
             droppedPacketsLogged = false
         }
+        silenceTracker?.onPacket(packet.rtp.size, packet.gapMs)
         val rtp = packet.rtp
         val timestampUs = sampleTimestampUs(packet.sample)
+        if (packet.lostBefore > 0 && format.codec != AudioCodecKind.LPCM) lostMusicFill?.lossBefore(timestampUs, packet.lostBefore)
         when (format.codec) {
             AudioCodecKind.LPCM -> writePcm(byteSwapS16(rtp.copyOfRange(12, rtp.size)))
             AudioCodecKind.AAC_LC -> {
@@ -2448,12 +2496,32 @@ private class AudioRenderer(
                     } finally {
                         codec.releaseOutputBuffer(index, false)
                     }
-                    if (copied) writePcm(pcm, 0, size)
+                    if (copied) {
+                        val fill = lostMusicFill?.silenceBefore(info.presentationTimeUs, size / frameBytes, fillLimitFrames()) ?: 0
+                        if (fill > 0) writeSilence(fill)
+                        writePcm(pcm, 0, size)
+                        if (lostMusicFill != null) underrunsAfterLastWrite = track?.underrunCount ?: 0
+                    }
                     if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) return
                 }
                 else -> return
             }
         }
+    }
+
+    /** The start level while the track still plays what it held before this buffer's hole, else 0. */
+    private fun fillLimitFrames(): Int {
+        val track = track ?: return 0
+        if (!playbackStarted || track.underrunCount != underrunsAfterLastWrite) return 0
+        return startThresholdBytes / frameBytes
+    }
+
+    private fun writeSilence(frames: Int) {
+        val bytes = frames * frameBytes
+        if (silence.size < bytes) silence = ByteArray(bytes) else silence.fill(0, 0, bytes)
+        if (lostFramesFilled == 0L) Log.i(TAG, "audio first lost music filled frames=$frames")
+        lostFramesFilled += frames
+        writePcm(silence, 0, bytes)
     }
 
     private fun writePcm(data: ByteArray, offset: Int = 0, length: Int = data.size) {
@@ -2495,9 +2563,15 @@ private class AudioRenderer(
             }
             if (count < writeLength) partialWritesThisWindow++
             val framesWritten = count / frameBytes
-            if (ambientMedia && AmbientMusicController.wantsPcm(ambientRendererToken)) {
+            val wantsAmbientPcm = ambientMedia && AmbientMusicController.wantsPcm(ambientRendererToken)
+            val trackRms = if (wantsAmbientPcm || (silenceTracker != null && playbackStarted)) {
+                AmbientMusicEnvelope.pcmRms(data, offset + written, count)
+            } else {
+                0.0
+            }
+            if (wantsAmbientPcm) {
                 ambientEnvelope.append(totalWrittenFrames, framesWritten.toLong(),
-                    AmbientMusicEnvelope.pcmRms(data, offset + written, count),
+                    trackRms,
                     ambientBass.rms(data, offset + written, count),
                     if (AmbientMusicController.wantsBands(ambientRendererToken)) ambientBands.analyze(data, offset + written, count) else null)
             }
@@ -2505,7 +2579,18 @@ private class AudioRenderer(
             totalWrittenFrames += framesWritten
             writtenFramesThisWindow += framesWritten
             bufferProgress.written(count)
-            lastPcmWriteNs = System.nanoTime()
+            val writeDoneNs = System.nanoTime()
+            lastPcmWriteNs = writeDoneNs
+            if (silenceTracker != null && playbackStarted) {
+                silenceTracker.onPcm(
+                    writeDoneNs,
+                    trackRms,
+                    isMediaPlaying(),
+                    packetsDroppedTotal.get() + inputDropped,
+                    track.underrunCount,
+                    track.playbackHeadPosition.toLong() and 0xffff_ffffL,
+                )?.let(::reportAudioAnomaly)
+            }
             if (playbackStarted) reportNavigationPlayback(track)
             if (playbackStarted) trimClock(track)
             if (!playbackStarted) {
@@ -2670,7 +2755,8 @@ private class AudioRenderer(
             val decoderLine = "Audio: decoder stats audioType=${format.audioType} codec=${format.codec} " +
                 "inputQueuedTotal=$inputQueued inputDroppedTotal=$inputDropped " +
                 "shortOpusPacketsTotal=$shortOpusPackets decoderUnavailablePacketsTotal=$decoderUnavailablePackets " +
-                "outputBuffersTotal=$outputBuffers ended=$force"
+                "outputBuffersTotal=$outputBuffers " +
+                (if (lostMusicFill != null) "lostFramesFilledTotal=$lostFramesFilled " else "") + "ended=$force"
             Log.i(STATS_TAG, decoderLine)
             runCatching { report(decoderLine) }
         }
@@ -2682,6 +2768,11 @@ private class AudioRenderer(
         zeroWritesThisWindow = 0
         partialWritesThisWindow = 0
         statsWindowStartNs = now
+    }
+
+    private fun reportAudioAnomaly(line: String) {
+        Log.i(STATS_TAG, line)
+        runCatching { report(line) }
     }
 
     private fun reportFailure(error: Throwable) {
